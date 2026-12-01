@@ -421,10 +421,12 @@ function profileModal(p) {
           带账号密码的 SOCKS5 由本地中继完成认证，浏览器只连 <code>127.0.0.1</code>，不会泄露 DNS。
         </div>
         <div class="field"><label>代理来源</label><select class="input" data-f="proxy.mode">
-          <option value="none" ${px.mode === 'none' ? 'selected' : ''}>不使用代理（直连本机 IP，仅测试用）</option>
+          <option value="none" ${px.mode === 'none' ? 'selected' : ''}>跟随系统代理设置</option>
+          ${opt.physicalRoute ? `<option value="physical" ${px.mode === 'physical' ? 'selected' : ''}>绕过本机代理（物理网卡直连）</option>` : ''}
           <option value="pool" ${px.mode === 'pool' ? 'selected' : ''}>从代理池选择</option>
           <option value="custom" ${px.mode === 'custom' ? 'selected' : ''}>单独填写</option>
         </select></div>
+        ${px.mode === 'physical' ? '<div class="hint">网页通过 Wi-Fi 或有线网卡连接。VPN 禁止网卡直连时，网页将无法连接。更改在下次打开环境时生效。</div>' : ''}
         ${px.mode === 'pool' ? `
         <div class="field"><label>选择代理</label><select class="input" data-f="proxy.poolId">
           <option value="">— 请选择 —</option>
@@ -657,7 +659,8 @@ function batchCreateModal() {
           <option value="windows">Windows</option>
           <option value="macos">macOS</option>
         </select></div>
-      </div>`,
+      </div>
+      ${state.options.physicalRoute ? '<label class="check"><input type="checkbox" id="bc-physical">绕过本机代理（物理网卡直连）</label>' : ''}`,
     footer: '<button class="btn" data-close>取消</button><button class="btn primary" data-x="go">创建</button>',
     onMount(root, close) {
       root.querySelector('[data-x=go]').onclick = async () => {
@@ -665,6 +668,7 @@ function batchCreateModal() {
           name: $('#bc-name', root).value.trim() || '环境',
           count: Number($('#bc-count', root).value) || 1,
           group: $('#bc-group', root).value,
+          proxy: { mode: $('#bc-physical', root)?.checked ? 'physical' : 'none' },
           fingerprint: { platform: $('#bc-plat', root).value || undefined },
         };
         try {

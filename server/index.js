@@ -71,7 +71,8 @@ function withRuntime(profile) {
     runtime: runtimeInfo(profile.id),
     ua: uaPreview(profile.fingerprint),
     proxyLabel: proxy ? `${proxy.type}://${proxy.host}:${proxy.port}`
-      : hasProxyBinding(profile) ? '代理配置缺失，请重新绑定' : '不使用代理（直连本机 IP）',
+      : hasProxyBinding(profile) ? '代理配置缺失，请重新绑定'
+      : profile.proxy?.mode === 'physical' ? '物理网卡直连' : '跟随系统代理设置',
     proxyResolved: !!proxy,
   };
 }
@@ -93,7 +94,7 @@ function launchConfiguredProfile(profile, opts) {
       throw new Error('绑定的代理配置无效，请检查类型、地址和端口');
     }
   }
-  return launchProfile({ ...profile, proxy }, opts);
+  return launchProfile({ ...profile, proxy }, { ...opts, physicalRoute: profile.proxy?.mode === 'physical' });
 }
 
 // ---------------------------------------------------------------- 读取状态
@@ -111,6 +112,7 @@ app.get('/api/state', (req, res) => {
 
 app.get('/api/options', (_req, res) => {
   ok(res, {
+    physicalRoute: process.platform === 'darwin',
     platforms: platformOptions(),
     brands: brandOptions(),
     screens: SCREEN_PRESETS,

@@ -7,6 +7,7 @@ import { resolveEngine } from './engines.js';
 import { uaPreview, localeForCountry } from './fingerprint.js';
 import { checkProxy } from './ipcheck.js';
 import { attachPatches } from './cdp-stealth.js';
+import { PhysicalRoute } from './physical-route.js';
 import { once } from 'node:events';
 
 /** profileId -> 运行态 */
@@ -54,7 +55,7 @@ async function gridPosition(index, grid) {
   };
 }
 
-function buildArgs(profile, engine, ctx) {
+export function buildArgs(profile, engine, ctx) {
   const fp = profile.fingerprint;
   const args = [
     `--user-data-dir=${profileDir(profile.id)}`,
@@ -69,7 +70,11 @@ function buildArgs(profile, engine, ctx) {
     `--window-position=${ctx.win.x},${ctx.win.y}`,
   ];
 
-  if (ctx.relayPort) args.push(`--proxy-server=http://127.0.0.1:${ctx.relayPort}`);
+  if (ctx.physicalRoute) {
+    args.push(`--proxy-server=socks5://127.0.0.1:${ctx.relayPort}`,
+      '--disable-quic',
+      '--host-resolver-rules=MAP * ~NOTFOUND, EXCLUDE 127.0.0.1, EXCLUDE localhost');
+  } else if (ctx.relayPort) args.push(`--proxy-server=http://127.0.0.1:${ctx.relayPort}`);
   if (ctx.cdpPort) args.push(`--remote-debugging-port=${ctx.cdpPort}`);
 
   if (engine.kind === 'fingerprint') {
@@ -81,12 +86,14 @@ function buildArgs(profile, engine, ctx) {
     if (fp.brandVersion) args.push(`--fingerprint-brand-version=${fp.brandVersion}`);
     if (fp.hardwareConcurrency) args.push(`--fingerprint-hardware-concurrency=${fp.hardwareConcurrency}`);
     if (fp.disableSpoofing?.length) args.push(`--disable-spoofing=${fp.disableSpoofing.join(',')}`);
-    if (fp.webrtc === 'disabled') args.push('--disable-non-proxied-udp');
+    if (fp.webrtc === 'disabled' || ctx.physicalRoute) args.push('--disable-non-proxied-udp');
   } else {
     // 系统浏览器：只能做到这个程度，深度补丁靠 CDP 注入
     args.push(`--user-agent=${uaPreview(fp)}`);
     args.push('--disable-blink-features=AutomationControlled');
-    if (fp.webrtc === 'disabled') args.push('--force-webrtc-ip-handling-policy=disable_non_proxied_udp');
+  }
+  if (ctx.physicalRoute || (engine.kind === 'system' && fp.webrtc === 'disabled')) {
+    args.push('--force-webrtc-ip-handling-policy=disable_non_proxied_udp');
   }
 
   // 内核改了 WebGL 却没管 WebGPU：WebGL 报 "NVIDIA RTX 4060 / Direct3D11"，
@@ -105,6 +112,9 @@ function buildArgs(profile, engine, ctx) {
   if (fp.customArgs) {
     const extra = String(fp.customArgs).split(/\s+/).filter(Boolean);
     for (const arg of extra) {
+      if (ctx.physicalRoute && /^--?(?:proxy-[^=]+|no-proxy-server|host-resolver-rules|host-rules|enable-quic|force-webrtc-ip-handling-policy)(=|$)/i.test(arg)) {
+        throw new Error('物理网卡直连与自定义网络启动参数冲突，请移除 ' + arg.split('=')[0]);
+      }
       if (/^--?(user-data-dir|profile-directory|disk-cache-dir)(=|$)/i.test(arg)) {
         throw new Error('环境的数据和缓存目录由管理端分配，请移除自定义启动参数中的目录设置');
       }
@@ -254,17 +264,24 @@ async function startProfile(profile, opts) {
   const win = await gridPosition(opts.index || 0, grid);
 
   fs.mkdirSync(profileDir(profile.id), { recursive: true });
-  const relay = upstream ? new Relay(profile.proxy, profile.name) : null;
+  const relay = opts.physicalRoute ? new PhysicalRoute() : upstream ? new Relay(profile.proxy, profile.name) : null;
   let relayPort = 0;
   let proc;
   try {
     if (relay) relayPort = await relay.listen();
-    const args = buildArgs({ ...profile, fingerprint: fp }, engine, { relayPort, cdpPort, win });
+    const args = buildArgs({ ...profile, fingerprint: fp }, engine, { relayPort, cdpPort, win, physicalRoute: opts.physicalRoute });
     proc = await withAppleLanguages(engine, fp, async () => {
       const child = spawn(engine.path, args, { stdio: 'ignore', detached: false });
       await once(child, 'spawn');
       return child;
     });
+    if (opts.physicalRoute) {
+      relay.onExit = () => proc.kill();
+      if (relay.exited) {
+        proc.kill();
+        throw new Error('物理网卡直连服务已停止');
+      }
+    }
     if (proc.exitCode !== null || proc.signalCode !== null) throw new Error('浏览器进程启动后立即退出');
   } catch (err) {
     relay?.close();
@@ -422,6 +439,6 @@ export function runtimeInfo(id) {
     engineName: r.engineName,
     adopted: !!r.adopted,
     settingsWarning: r.settingsWarning || '',
-    traffic: r.relay ? { up: r.relay.stats.up, down: r.relay.stats.down, errors: r.relay.stats.errors, lastError: r.relay.stats.lastError } : null,
+    traffic: r.relay?.stats ? { up: r.relay.stats.up, down: r.relay.stats.down, errors: r.relay.stats.errors, lastError: r.relay.stats.lastError } : null,
   };
 }
