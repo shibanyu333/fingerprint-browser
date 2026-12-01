@@ -128,6 +128,23 @@ npm run --silent cli -- connect env_xxx --json
 
 使用 `--json` 时，失败信息以 JSON 写入标准错误并返回退出码 1。`connect` 的 HTTP 状态码区分未开启自动化（403）、环境不存在（404）、环境未运行或需重开（409）、端口尚未就绪（503）。
 
+### 后台操作和每个环境的提示词
+
+环境列表的「复制 AI 提示词」包含本机项目路径、管理端口、环境 ID 和标签页命令。把提示词与具体任务一起发给本机 AI。尚未开启自动化的环境可在复制时选择「开启自动化并复制」。
+
+```bash
+npm run --silent cli -- agent env_xxx --json
+npm run --silent cli -- tabs env_xxx --json
+npm run --silent cli -- tab-open env_xxx --url https://example.org --json
+npm run --silent cli -- tab-read env_xxx --tab TAB_ID --json
+npm run --silent cli -- tab-fill env_xxx --tab TAB_ID --selector '#search' --text '查询内容'
+npm run --silent cli -- tab-click env_xxx --tab TAB_ID --selector '#submit'
+```
+
+`agent` 会复用现有窗口。环境未运行时，它使用同一份 Cookie 和已保存的代理设置启动无窗口浏览器。后台新建页返回自己的 tabId，读取、点击和填写按这个 ID 定位。需要人手操作的页面可通过正常的「打开」启动可见窗口。该交互参考了 [Agent Tab Bridge](https://github.com/shibanyu333/agent-tab-bridge) 的后台标签页设计。
+
+可见环境采用与列表一致的彩色指纹图标。macOS 第一次启动使用 APFS 写时复制创建浏览器应用副本，通过 Finder 设置图标。图标缓存位于 `data/dock-apps/`，用户登录状态仍在 `profiles/`。旧窗口在下次启动时使用新图标。
+
 ### 接入开源浏览器客户端
 
 已有以下客户端时，可用它读取目标标签页的可访问性快照。将示例中的环境 ID 和端口换成本次 `connect` 返回的值。会话名称使用环境 ID，便于同时区分不同浏览器。

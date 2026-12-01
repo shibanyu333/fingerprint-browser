@@ -1,4 +1,5 @@
 import net from 'node:net';
+import { dockBrowser } from './dock-browser.js';
 import fs from 'node:fs';
 import { spawn, execFile, execFileSync } from 'node:child_process';
 import { profileDir, PROFILE_DIR, load, save } from './store.js';
@@ -70,6 +71,7 @@ export function buildArgs(profile, engine, ctx) {
     `--window-position=${ctx.win.x},${ctx.win.y}`,
   ];
 
+  if (ctx.background) args.push('--headless=new');
   if (ctx.physicalRoute) {
     args.push(`--proxy-server=socks5://127.0.0.1:${ctx.relayPort}`,
       '--disable-quic',
@@ -112,6 +114,9 @@ export function buildArgs(profile, engine, ctx) {
   if (fp.customArgs) {
     const extra = String(fp.customArgs).split(/\s+/).filter(Boolean);
     for (const arg of extra) {
+      if (ctx.background && /^--?headless(?:=|$)/i.test(arg) && !['--headless', '--headless=new'].includes(arg)) {
+        throw new Error('AI 后台启动与自定义 headless 参数冲突');
+      }
       if (ctx.physicalRoute && /^--?(?:proxy-[^=]+|no-proxy-server|host-resolver-rules|host-rules|enable-quic|force-webrtc-ip-handling-policy)(=|$)/i.test(arg)) {
         throw new Error('物理网卡直连与自定义网络启动参数冲突，请移除 ' + arg.split('=')[0]);
       }
@@ -269,9 +274,11 @@ async function startProfile(profile, opts) {
   let proc;
   try {
     if (relay) relayPort = await relay.listen();
-    const args = buildArgs({ ...profile, fingerprint: fp }, engine, { relayPort, cdpPort, win, physicalRoute: opts.physicalRoute });
+    const args = buildArgs({ ...profile, fingerprint: fp }, engine, { relayPort, cdpPort, win, physicalRoute: opts.physicalRoute, background: opts.background });
+    const headless = args.some(arg => /^--headless(?:=|$)/.test(arg));
+    const executable = headless ? engine.path : await dockBrowser(engine.path, profile.id, profile.name, profile.iconColor);
     proc = await withAppleLanguages(engine, fp, async () => {
-      const child = spawn(engine.path, args, { stdio: 'ignore', detached: false });
+      const child = spawn(executable, args, { stdio: 'ignore', detached: false });
       await once(child, 'spawn');
       return child;
     });
@@ -290,6 +297,7 @@ async function startProfile(profile, opts) {
 
   const state = {
     pid: proc.pid,
+    background: Boolean(opts.background),
     proc,
     relay,
     relayPort,
@@ -438,6 +446,7 @@ export function runtimeInfo(id) {
     cdpPort: r.cdpPort,
     engineName: r.engineName,
     adopted: !!r.adopted,
+    background: !!r.background,
     settingsWarning: r.settingsWarning || '',
     traffic: r.relay?.stats ? { up: r.relay.stats.up, down: r.relay.stats.down, errors: r.relay.stats.errors, lastError: r.relay.stats.lastError } : null,
   };

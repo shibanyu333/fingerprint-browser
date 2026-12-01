@@ -29,6 +29,7 @@ test('deleted environments keep their original storage across restart, import an
     await rm(root, { recursive: true, force: true });
   });
   await cp(path.join(project, 'server'), path.join(root, 'server'), { recursive: true });
+  await cp(path.join(project, 'web'), path.join(root, 'web'), { recursive: true });
   await cp(path.join(project, 'package.json'), path.join(root, 'package.json'));
   await symlink(path.join(project, 'node_modules'), path.join(root, 'node_modules'), 'dir');
 

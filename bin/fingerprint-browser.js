@@ -1,8 +1,10 @@
 #!/usr/bin/env node
+import { backgroundCommand, tabCommands } from './background-tabs.js';
 import { parseArgs } from 'node:util';
 import { isProfileId } from '../server/store.js';
 
 const commands = {
+  ...Object.fromEntries(Object.entries(tabCommands).map(([name, description]) => [name, { description, path: '/api/profiles/:id/connection' }])),
   health: { description: '检查本机管理端', path: '/api/health' },
   list: { description: '列出环境 ID、运行状态和名称', path: '/api/v1/user/list' },
   start: { description: '按 GUI 中的设置打开环境', path: '/api/profiles/:id/launch', method: 'POST' },
@@ -16,7 +18,7 @@ function printHelp(json) {
   const entries = Object.entries(commands).map(([name, { description, path }]) => ({
     name, arguments: path.includes(':id') ? ['id'] : [], description,
   }));
-  if (json) return console.log(JSON.stringify({ commands: entries, options: ['--port', '--json', '--help'] }));
+  if (json) return console.log(JSON.stringify({ commands: entries, options: ['--port', '--json', '--help', '--url', '--tab', '--selector', '--text'] }));
   console.log('用法：fingerprint-browser <命令> [--port 端口] [--json]');
   for (const entry of entries) {
     const usage = entry.arguments.length ? entry.name + ' <ID>' : entry.name;
@@ -29,6 +31,7 @@ async function main() {
   const { values, positionals } = parseArgs({
     allowPositionals: true,
     options: {
+      tab: { type: 'string' }, url: { type: 'string' }, selector: { type: 'string' }, text: { type: 'string' },
       help: { type: 'boolean', short: 'h' },
       json: { type: 'boolean' },
       port: { type: 'string' },
@@ -51,22 +54,32 @@ async function main() {
     throw new Error('端口必须是 1 至 65535 的整数');
   }
   const base = `http://127.0.0.1:${port}`;
-  let response;
-  try {
-    response = await fetch(base + path.replace(':id', id), {
-      method,
-      redirect: 'error',
-    });
-  } catch (err) {
-    throw new Error(`访问 ${base} 失败，请确认管理端已启动且端口正确（${err.cause?.code || err.message}）`);
+  async function request(route, method = 'GET', body) {
+    let response;
+    try {
+      response = await fetch(base + route, {
+        method,
+        redirect: 'error',
+        headers: body ? { 'Content-Type': 'application/json' } : undefined,
+        body: body ? JSON.stringify(body) : undefined,
+      });
+    } catch (err) {
+      throw new Error(`访问 ${base} 失败，请确认管理端已启动且端口正确（${err.cause?.code || err.message}）`);
+    }
+    const data = await response.json().catch(() => null);
+    const success = route === '/api/v1/user/list' ? data?.code === 0 : data?.ok === true;
+    if (!response.ok || !success) {
+      const error = new Error(data?.error || data?.message || data?.msg || `管理端响应异常（HTTP ${response.status}）`);
+      if (!response.ok) error.httpStatus = response.status;
+      throw error;
+    }
+    return data;
   }
-  const data = await response.json().catch(() => null);
-  const success = command === 'list' ? data?.code === 0 : data?.ok === true;
-  if (!response.ok || !success) {
-    const error = new Error(data?.error || data?.message || data?.msg || `管理端响应异常（HTTP ${response.status}）`);
-    if (!response.ok) error.httpStatus = response.status;
-    throw error;
+  if (Object.hasOwn(tabCommands, command)) {
+    const result = await backgroundCommand(command, id, values, request);
+    return console.log(JSON.stringify({ ok: true, ...result }, null, values.json ? 0 : 2));
   }
+  const data = await request(path.replace(':id', id), method);
   if (values.json) return console.log(JSON.stringify(data));
   if (command === 'list') {
     const rows = data.data.list;

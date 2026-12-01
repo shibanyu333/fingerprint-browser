@@ -59,7 +59,7 @@ mkdir -p "$PROJECT/data"
 
 # 服务已经在跑就直接复用，不重复启动
 STARTED_HERE=""
-if ! curl -s -m 2 "$URL/api/state" >/dev/null 2>&1; then
+if ! curl --noproxy '*' -fs -m 2 "$URL/api/state" >/dev/null 2>&1; then
   cd "$PROJECT" || die "无法进入程序目录"
   "$NODE" server/index.js >> "$PROJECT/data/server.log" 2>&1 &
   SERVER_PID=$!
@@ -68,8 +68,21 @@ if ! curl -s -m 2 "$URL/api/state" >/dev/null 2>&1; then
     curl -s -m 1 "$URL/api/state" >/dev/null 2>&1 && break
     sleep 0.5
   done
-  if ! curl -s -m 2 "$URL/api/state" >/dev/null 2>&1; then
+  if ! curl --noproxy '*' -fs -m 2 "$URL/api/state" >/dev/null 2>&1; then
     die "后台服务启动失败。\n\n错误信息见：$PROJECT/data/server.log"
+  fi
+fi
+
+# A manager from the previous version may still own a live browser and its relay.
+# Keep it until the user closes this manager window with all environments stopped.
+LEGACY_PID=""
+if [ -z "$STARTED_HERE" ] && "$NODE" -e "
+  Promise.all([fetch('$URL/api/health').then(r=>r.json()),fetch('$URL/api/options').then(r=>r.json())])
+    .then(([h,o])=>process.exit(h.service==='fingerprint-browser' && o.ok && !o.backgroundAgents ? 0 : 1))
+    .catch(()=>process.exit(1))"; then
+  candidate="$(/usr/sbin/lsof -nP -t -iTCP:$PORT -sTCP:LISTEN 2>/dev/null)"
+  if [[ "$candidate" =~ ^[0-9]+$ ]] && /usr/sbin/lsof -a -p "$candidate" -d cwd -Fn | /usr/bin/grep -Fxq "n$PROJECT"; then
+    LEGACY_PID="$candidate"
   fi
 fi
 
@@ -79,9 +92,10 @@ UI_BROWSER="$PROJECT/browsers/FingerprintChromium-148.app/Contents/MacOS/Chromiu
 [ -x "$UI_BROWSER" ] || UI_BROWSER="/Applications/Google Chrome.app/Contents/MacOS/Google Chrome"
 
 if [ -x "$UI_BROWSER" ]; then
+  UI_BROWSER="$("$NODE" "$PROJECT/server/dock-browser.js" "$UI_BROWSER")" || die "无法准备管理窗口图标，请检查剩余磁盘空间。"
   "$UI_BROWSER" \
     --app="$URL" \
-    --user-data-dir="$PROJECT/data/ui-window" \
+    --user-data-dir="$PROJECT/data/manager-window" \
     --no-first-run --no-default-browser-check --use-mock-keychain \
     --no-service-autorun --disable-session-crashed-bubble \
     --window-size=1500,940 >/dev/null 2>&1
@@ -94,11 +108,13 @@ fi
 # 界面窗口关掉之后：还有环境开着就让服务继续跑，否则收工。
 # 直接杀掉服务会连带关闭所有正在用的店铺环境，那样会丢登录态。
 RUNNING=$("$NODE" -e "
-fetch('$URL/api/state').then(r=>r.json()).then(j=>console.log(j.runningCount||0)).catch(()=>console.log(0))
+fetch('$URL/api/state').then(r=>r.json()).then(j=>console.log(Number.isInteger(j.runningCount) ? j.runningCount : -1)).catch(()=>console.log(-1))
 " 2>/dev/null | tail -1)
 
 if [ "${RUNNING:-0}" -gt 0 ] 2>/dev/null; then
   osascript -e "display notification \"还有 ${RUNNING} 个环境在运行，后台服务继续保持。再次打开本应用可回到管理界面。\" with title \"$TITLE\"" >/dev/null 2>&1
-elif [ -n "$STARTED_HERE" ]; then
+elif [ "$RUNNING" = "0" ] && [ -n "$LEGACY_PID" ] && [ "$LEGACY_PID" = "$(/usr/sbin/lsof -nP -t -iTCP:$PORT -sTCP:LISTEN 2>/dev/null)" ]; then
+  kill "$LEGACY_PID" 2>/dev/null
+elif [ "$RUNNING" = "0" ] && [ -n "$STARTED_HERE" ]; then
   kill "$SERVER_PID" 2>/dev/null
 fi

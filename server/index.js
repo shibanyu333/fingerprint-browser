@@ -112,6 +112,8 @@ app.get('/api/state', (req, res) => {
 
 app.get('/api/options', (_req, res) => {
   ok(res, {
+    projectDir: ROOT,
+    backgroundAgents: true,
     physicalRoute: process.platform === 'darwin',
     platforms: platformOptions(),
     brands: brandOptions(),
@@ -277,7 +279,9 @@ app.post('/api/profiles/:id/launch', async (req, res) => {
   const p = db.profiles.find((x) => x.id === req.params.id);
   if (!p) return fail(res, '环境不存在', 404);
   try {
-    const info = await launchConfiguredProfile(p, { force: !!req.body?.force, index: Number(req.body?.index) || 0 });
+    const background = req.body?.background === true;
+    if (background && !p.automation) return fail(res, '请先为该环境开启 AI 自动化', 403);
+    const info = await launchConfiguredProfile(p, { force: !!req.body?.force, index: Number(req.body?.index) || 0, background });
     ok(res, { info });
   } catch (err) {
     fail(res, err);

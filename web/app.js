@@ -1,3 +1,5 @@
+import { iconSvg, allocateColors } from './identity.js';
+import { agentPrompt } from './agent-prompt.js';
 'use strict';
 
 const state = {
@@ -75,6 +77,7 @@ async function refresh({ background = false } = {}) {
       if (rowId) focusSelector = `tr[data-id="${CSS.escape(rowId)}"] [data-act="${CSS.escape(focus.dataset.act)}"]`;
     }
   }
+  allocateColors(data.profiles);
   Object.assign(state, {
     profiles: data.profiles, groups: data.groups, proxies: data.proxies,
     settings: data.settings, engines: data.engines, options,
@@ -145,6 +148,7 @@ function renderProfiles() {
     <button class="btn primary" id="btn-new">新建环境</button>`;
 
   $('#content').innerHTML = `
+    ${state.options.backgroundAgents ? '' : '<div class="callout">当前连接由旧版管理端维持。现有环境可继续使用；待环境全部关闭后，退出并重开管理窗口，即可使用彩色 Dock 图标和 AI 无窗口启动。</div>'}
     <div class="searchbar">
       <input class="input" id="search" aria-label="搜索环境" placeholder="搜索环境名 / 店铺 / 账号 / IP…" value="${esc(state.search)}">
       ${sel.size ? `<select class="input" id="move-group" style="max-width:180px">
@@ -186,9 +190,10 @@ function rowHtml(p) {
   return `<tr data-id="${esc(p.id)}">
     <td><input type="checkbox" class="row-check" aria-label="选择环境：${esc(p.name)}" ${state.selected.has(p.id) ? 'checked' : ''}></td>
     <td>
-      <div class="name-cell">
+      <div class="profile-identity"><span class="profile-icon">${iconSvg(p.iconColor)}</span><div class="name-cell">
         <b>${esc(p.name)}</b>
         <span class="sub">${esc([p.shop, p.account].filter(Boolean).join(' · ') || p.notes || '—')}</span>
+      </div>
       </div>
     </td>
     <td>
@@ -201,7 +206,7 @@ function rowHtml(p) {
     </td>
     <td>
       ${p.running
-    ? `<span class="pill on"><i class="dot"></i>运行中</span><div class="sub">${p.runtime?.cdpPort ? `CDP :${p.runtime.cdpPort}` : ''}</div>
+    ? `<span class="pill on"><i class="dot"></i>${p.runtime?.background ? 'AI 后台运行' : '运行中'}</span><div class="sub">${p.runtime?.cdpPort ? `CDP :${p.runtime.cdpPort}` : ''}</div>
        ${p.runtime?.settingsWarning ? `<span class="pill warn">${esc(p.runtime.settingsWarning)}</span>` : ''}`
     : `<span class="pill off"><i class="dot"></i>未运行</span><div class="sub">${ago(p.lastRunAt)}</div>`}
     </td>
@@ -209,6 +214,7 @@ function rowHtml(p) {
       ${p.running
     ? `<button class="btn sm" data-act="close">关闭</button>`
     : `<button class="btn sm primary" data-act="open">打开</button>`}
+      <button class="btn sm" data-act="agent">复制 AI 提示词</button>
       <button class="btn sm ghost" data-act="check">检测</button>
       <button class="btn sm ghost" data-act="edit">编辑</button>
       <button class="btn sm ghost" data-act="more">⋯</button>
@@ -290,6 +296,7 @@ function bindProfileEvents(list) {
 
 async function handleAction(act, p, btn) {
   try {
+    if (act === 'agent') return copyAgentPrompt(p);
     if (act === 'open') {
       btn.disabled = true;
       btn.textContent = '启动中…';
@@ -327,6 +334,38 @@ async function batchOpen() {
     toast(`${r.results.length} 个环境已全部打开`);
   }
   refresh();
+}
+
+async function copyAgentPrompt(p) {
+  const prompt = agentPrompt(p, state.options.projectDir, location.port);
+  async function copy() {
+    try { await navigator.clipboard.writeText(prompt); toast('已复制该环境的 AI 提示词'); return true; }
+    catch { return false; }
+  }
+  if (p.automation && await copy()) return;
+  modal({
+    title: 'AI 提示词 · ' + p.name,
+    body: `${p.automation ? '' : '<p>此环境尚未开启自动化。开启后，本机 AI 可以操作该环境中的网页。</p>'}
+      <textarea class="input prompt-preview" readonly aria-label="环境专属 AI 提示词">${esc(prompt)}</textarea>`,
+    footer: `<button class="btn" data-close>关闭</button><button class="btn" data-x="copy">复制提示词</button>
+      ${p.automation ? '' : '<button class="btn primary" data-x="enable">开启自动化并复制</button>'}`,
+    onMount(root, close) {
+      async function copyOrSelect() {
+        if (await copy()) close();
+        else { root.querySelector('textarea').select(); toast('提示词已选中，按 ⌘C 复制'); }
+      }
+      root.querySelector('[data-x=copy]').onclick = copyOrSelect;
+      const enable = root.querySelector('[data-x=enable]');
+      if (enable) enable.onclick = async () => {
+        enable.disabled = true;
+        try {
+          await api('/profiles/' + p.id, { method: 'PUT', body: { automation: true } });
+          await copyOrSelect();
+          refresh();
+        } catch (err) { enable.disabled = false; toast(err.message, 'err'); }
+      };
+    },
+  });
 }
 
 function moreMenu(p, btn) {
@@ -949,10 +988,8 @@ function renderSettings() {
 
     <h3 style="font-size:14px;margin:30px 0 12px">让 AI 连接浏览器</h3>
     <div class="callout">
-      在环境的「编辑 → 高级」开启自动化端口，再打开环境。将以下命令交给可使用本机终端的 AI，在项目目录中运行：<br>
-      <code>npm run --silent cli -- list --json</code><br>
-      <code>npm run --silent cli -- connect 环境ID --json</code><br>
-      用返回的 <code>cdpUrl</code> 连接当前会话。连接后可读取页面，也可在该环境已登录的网站中操作。
+      在环境列表点击「复制 AI 提示词」，将提示词和任务发给能使用本机终端的 AI。每份提示词绑定一个环境 ID。
+      AI 可以复用已打开的窗口，在后台标签页中读取、点击和填写。关闭的环境可由 AI 以无窗口模式启动。
     </div>`;
 
   $('#s-save').onclick = async () => {

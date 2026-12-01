@@ -1,4 +1,5 @@
 import fs from 'node:fs';
+import { allocateColors } from '../web/identity.js';
 import path from 'node:path';
 import crypto from 'node:crypto';
 import { fileURLToPath } from 'node:url';
@@ -64,10 +65,16 @@ export function load() {
     db = structuredClone(DEFAULTS);
     save();
   }
+  assignProfileColors(db);
   return db;
 }
 
+function assignProfileColors(data) {
+  allocateColors([...data.deletedProfiles.map((item) => item.profile), ...data.profiles]);
+}
+
 export function save(next = db) {
+  assignProfileColors(next);
   ensureDirs();
   const tmp = `${DB_FILE}.${crypto.randomUUID()}.tmp`;
   try {
@@ -93,6 +100,7 @@ export function profileDir(id) {
 
 export function removeProfileDir(id) {
   fs.rmSync(profileDir(id), { recursive: true, force: true });
+  fs.rmSync(path.join(DATA_DIR, 'dock-apps', 'env-' + id), { recursive: true, force: true });
 }
 
 export async function profileDirSize(id) {
