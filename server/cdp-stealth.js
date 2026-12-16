@@ -13,6 +13,14 @@
 import WebSocket from 'ws';
 import http from 'node:http';
 
+const cleanLangList = (acceptLang, fallbackLang = 'en-US') => {
+  const list = String(acceptLang || fallbackLang)
+    .split(',')
+    .map((s) => s.trim().split(';')[0])
+    .filter(Boolean);
+  return list.length ? list : [fallbackLang];
+};
+
 const patchScript = (fp) => `
 (() => {
   const S = ${JSON.stringify({
@@ -20,7 +28,7 @@ const patchScript = (fp) => `
     cores: fp.hardwareConcurrency,
     memory: fp.deviceMemory,
     lang: fp.lang,
-    langs: fp.acceptLang.split(','),
+    langs: cleanLangList(fp.acceptLang, fp.lang),
     platform: fp.platform === 'macos' ? 'MacIntel' : fp.platform === 'linux' ? 'Linux x86_64' : 'Win32',
   })};
 
@@ -118,31 +126,49 @@ export async function browserWsUrl(port, tries = 60) {
 }
 
 /**
- * 连上浏览器，对每个新开的页面下发补丁。返回一个断开函数。
+ * 连上浏览器，对初始页面及每个新开的页面下发补丁。返回一个断开函数。
+ * 当传入 initialUrl 时，会在首个页面完成语言/时区/分辨率覆盖后再跳转，避免首屏抢跑泄露真实系统语言。
  * @param {'screen'|'full'} mode
  */
-export async function attachPatches(port, fp, uaString, mode = 'screen') {
+export async function attachPatches(port, fp, uaString, mode = 'screen', initialUrl = '') {
   const wsUrl = await browserWsUrl(port);
   if (!wsUrl) throw new Error('连不上浏览器调试端口，补丁未生效');
 
   const ws = new WebSocket(wsUrl, { perMessageDeflate: false, maxPayload: 256 * 1024 * 1024 });
   let msgId = 0;
-  const send = (method, params, sessionId) =>
-    ws.send(JSON.stringify({ id: ++msgId, method, params: params || {}, ...(sessionId ? { sessionId } : {}) }));
+  const send = (method, params, sessionId) => {
+    const id = ++msgId;
+    if (ws.readyState === WebSocket.OPEN) {
+      ws.send(JSON.stringify({ id, method, params: params || {}, ...(sessionId ? { sessionId } : {}) }));
+    }
+    return id;
+  };
 
   await new Promise((resolve, reject) => {
     ws.once('open', resolve);
     ws.once('error', reject);
   });
 
-  // flatten 模式下每个新 target 会回一个 sessionId，我们对它单独下发补丁
-  send('Target.setAutoAttach', { autoAttach: true, waitForDebuggerOnStart: true, flatten: true });
+  let readyAckId = 0;
+  let initialNavigated = false;
+  let markReady;
+  const firstPageReady = new Promise((resolve) => {
+    const timer = setTimeout(resolve, 1500);
+    markReady = () => {
+      clearTimeout(timer);
+      resolve();
+    };
+  });
 
   ws.on('message', (raw) => {
     let msg;
     try {
       msg = JSON.parse(raw.toString());
     } catch {
+      return;
+    }
+    if (readyAckId && msg.id === readyAckId) {
+      markReady();
       return;
     }
     if (msg.method !== 'Target.attachedToTarget') return;
@@ -170,20 +196,33 @@ export async function attachPatches(port, fp, uaString, mode = 'screen') {
 
     if (mode === 'full') {
       send('Page.enable', {}, sid);
-      send('Emulation.setTimezoneOverride', { timezoneId: fp.timezone }, sid);
-      send('Emulation.setLocaleOverride', { locale: fp.lang }, sid);
+      if (fp.timezone) send('Emulation.setTimezoneOverride', { timezoneId: fp.timezone }, sid);
+      if (fp.lang) send('Emulation.setLocaleOverride', { locale: fp.lang }, sid);
       send('Emulation.setUserAgentOverride', {
         userAgent: uaString,
-        acceptLanguage: fp.acceptLang,
+        acceptLanguage: cleanLangList(fp.acceptLang, fp.lang).join(','),
         platform: fp.platform === 'macos' ? 'MacIntel' : fp.platform === 'linux' ? 'Linux x86_64' : 'Win32',
       }, sid);
       send('Page.addScriptToEvaluateOnNewDocument', { source: patchScript(fp) }, sid);
     }
 
-    send('Runtime.runIfWaitingForDebugger', {}, sid);
+    let lastId = send('Runtime.runIfWaitingForDebugger', {}, sid);
+    if (type === 'page' && initialUrl && !initialNavigated) {
+      initialNavigated = true;
+      if (mode !== 'full') send('Page.enable', {}, sid);
+      lastId = send('Page.navigate', { url: initialUrl }, sid);
+    }
+    if (type === 'page' && !readyAckId) {
+      readyAckId = lastId;
+    }
   });
 
-  ws.on('error', () => {});
+  ws.on('error', () => { markReady?.(); });
+  ws.on('close', () => { markReady?.(); });
+
+  // flatten 模式下每个新 target 会回一个 sessionId，我们对它单独下发补丁
+  send('Target.setAutoAttach', { autoAttach: true, waitForDebuggerOnStart: true, flatten: true });
+  await firstPageReady;
 
   return () => {
     try {

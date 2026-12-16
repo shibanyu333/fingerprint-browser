@@ -142,13 +142,15 @@ function renderProfiles() {
     <span class="pill ${runningCount ? 'on' : 'off'}"><i class="dot"></i>运行中 ${runningCount}</span>
     <div class="spacer"></div>
     <button class="btn" id="btn-batch-open" ${sel.size ? '' : 'disabled'}>打开选中 (${sel.size})</button>
+    <button class="btn" id="btn-batch-headless" ${sel.size ? '' : 'disabled'}>无头打开选中</button>
     <button class="btn" id="btn-batch-close" ${sel.size ? '' : 'disabled'}>关闭选中</button>
     <button class="btn danger" id="btn-close-all" ${runningCount ? '' : 'disabled'}>全部关闭</button>
     <button class="btn" id="btn-new-batch">批量创建</button>
+    <button class="btn" id="btn-new-direct">新建直连环境</button>
     <button class="btn primary" id="btn-new">新建环境</button>`;
 
   $('#content').innerHTML = `
-    ${state.options.backgroundAgents ? '' : '<div class="callout">当前连接由旧版管理端维持。现有环境可继续使用；待环境全部关闭后，退出并重开管理窗口，即可使用彩色 Dock 图标和 AI 无窗口启动。</div>'}
+    ${state.options.backgroundAgents ? '' : '<div class="callout">当前连接由旧版管理端维持。现有环境可继续使用；待环境全部关闭后，退出并重开管理窗口，即可使用无头模式和 AI 后台启动。</div>'}
     <div class="searchbar">
       <input class="input" id="search" aria-label="搜索环境" placeholder="搜索环境名 / 店铺 / 账号 / IP…" value="${esc(state.search)}">
       ${sel.size ? `<select class="input" id="move-group" style="max-width:180px">
@@ -201,19 +203,21 @@ function rowHtml(p) {
       ${ipHtml}
     </td>
     <td>
-      <span class="pill">${esc(platLabel)} · ${esc(fp.brand)}</span>
+      <span class="pill">${esc(platLabel)} · ${esc(fp.brand)}</span>${p.headless ? ' <span class="pill">无头</span>' : ''}
       <div class="sub">${esc(fp.timezone)} · ${esc(fp.lang)} · 种子 ${esc(fp.seed)}</div>
     </td>
     <td>
       ${p.running
-    ? `<span class="pill on"><i class="dot"></i>${p.runtime?.background ? 'AI 后台运行' : '运行中'}</span><div class="sub">${p.runtime?.cdpPort ? `CDP :${p.runtime.cdpPort}` : ''}</div>
+    ? `<span class="pill on"><i class="dot"></i>${p.runtime?.background ? 'AI 后台运行' : p.runtime?.headless ? '无头运行' : '运行中'}</span><div class="sub">${p.runtime?.cdpPort ? `CDP :${p.runtime.cdpPort}` : ''}</div>
        ${p.runtime?.settingsWarning ? `<span class="pill warn">${esc(p.runtime.settingsWarning)}</span>` : ''}`
     : `<span class="pill off"><i class="dot"></i>未运行</span><div class="sub">${ago(p.lastRunAt)}</div>`}
     </td>
     <td class="actions">
       ${p.running
     ? `<button class="btn sm" data-act="close">关闭</button>`
-    : `<button class="btn sm primary" data-act="open">打开</button>`}
+    : p.headless
+      ? `<button class="btn sm primary" data-act="open">无头打开</button><button class="btn sm" data-act="open-headed">有界面</button>`
+      : `<button class="btn sm primary" data-act="open">打开</button><button class="btn sm" data-act="open-headless">无头</button>`}
       <button class="btn sm" data-act="agent">复制 AI 提示词</button>
       <button class="btn sm ghost" data-act="check">检测</button>
       <button class="btn sm ghost" data-act="edit">编辑</button>
@@ -278,8 +282,10 @@ function bindProfileEvents(list) {
   const on = (sel, fn) => { const el = $(sel); if (el) el.onclick = fn; };
   on('#btn-new', () => profileModal(null));
   on('#btn-empty-new', () => profileModal(null));
+  on('#btn-new-direct', (e) => quickCreateDirectProfile(e.currentTarget));
   on('#btn-new-batch', () => batchCreateModal());
-  on('#btn-batch-open', batchOpen);
+  on('#btn-batch-open', () => batchOpen());
+  on('#btn-batch-headless', () => batchOpen({ headless: true }));
   on('#btn-batch-close', async () => {
     await api('/batch/close', { method: 'POST', body: { ids: [...state.selected] } });
     toast('已关闭选中环境');
@@ -297,11 +303,13 @@ function bindProfileEvents(list) {
 async function handleAction(act, p, btn) {
   try {
     if (act === 'agent') return copyAgentPrompt(p);
-    if (act === 'open') {
+    if (act === 'open' || act === 'open-headless' || act === 'open-headed') {
       btn.disabled = true;
       btn.textContent = '启动中…';
-      const r = await api(`/profiles/${p.id}/launch`, { method: 'POST', body: {} });
-      toast(`已打开「${p.name}」${r.info.ipInfo ? ` · 出口 ${r.info.ipInfo.ip}` : ''}`);
+      const body = act === 'open-headless' ? { headless: true } : act === 'open-headed' ? { headless: false } : {};
+      const r = await api(`/profiles/${p.id}/launch`, { method: 'POST', body });
+      const langTag = r.info.fingerprint?.lang ? ` · ${r.info.fingerprint.lang}` : '';
+      toast(`${r.info.headless ? '已无头启动' : '已打开'}「${p.name}」${r.info.ipInfo ? ` · 出口 ${r.info.ipInfo.ip}${langTag}` : ''}`);
       refresh();
     } else if (act === 'close') {
       await api(`/profiles/${p.id}/close`, { method: 'POST', body: {} });
@@ -310,7 +318,8 @@ async function handleAction(act, p, btn) {
       btn.disabled = true;
       btn.textContent = '检测中…';
       const r = await api(`/profiles/${p.id}/check`, { method: 'POST', body: {} });
-      toast(`${r.info.ip} · ${r.info.country} ${r.info.city} · ${r.info.latency}ms`);
+      const langTag = r.fingerprint?.lang ? ` · ${r.fingerprint.lang}` : '';
+      toast(`${r.info.ip} · ${r.info.country} ${r.info.city}${langTag} · ${r.info.latency}ms`);
       refresh();
     } else if (act === 'edit') {
       profileModal(p);
@@ -323,15 +332,17 @@ async function handleAction(act, p, btn) {
   }
 }
 
-async function batchOpen() {
+async function batchOpen(opts = {}) {
   const ids = [...state.selected];
-  toast(`正在依次打开 ${ids.length} 个环境…`);
-  const r = await api('/batch/launch', { method: 'POST', body: { ids } });
+  const isHeadless = opts.headless === true;
+  toast(`正在依次${isHeadless ? '无头启动' : '打开'} ${ids.length} 个环境…`);
+  const body = { ids, ...(typeof opts.headless === 'boolean' ? { headless: opts.headless } : {}) };
+  const r = await api('/batch/launch', { method: 'POST', body });
   const failed = r.results.filter((x) => !x.ok);
   if (failed.length) {
-    toast(`${r.results.length - failed.length} 个已打开，${failed.length} 个失败：${failed.map((f) => `${f.name}(${f.error})`).join('；')}`, 'err', 10000);
+    toast(`${r.results.length - failed.length} 个已${isHeadless ? '无头启动' : '打开'}，${failed.length} 个失败：${failed.map((f) => `${f.name}(${f.error})`).join('；')}`, 'err', 10000);
   } else {
-    toast(`${r.results.length} 个环境已全部打开`);
+    toast(`${r.results.length} 个环境已全部${isHeadless ? '无头启动' : '打开'}`);
   }
   refresh();
 }
@@ -379,6 +390,7 @@ function moreMenu(p, btn) {
         <input class="input" id="ai-connect" readonly value="${esc(connectCommand)}">
         <button class="btn" data-x="copy-connect">复制连接命令</button></div>` : ''}
       <div style="display:flex;flex-direction:column;gap:8px">
+        ${p.running ? '' : '<button class="btn" data-x="open-headless">无头模式打开（后台无窗口）</button><button class="btn" data-x="open-headed">有界面打开（显示窗口）</button>'}
         <button class="btn" data-x="clone">克隆环境（换新指纹）</button>
         <button class="btn" data-x="reseed">重新随机指纹（换一台"电脑"）</button>
         <button class="btn" data-x="force">强制打开（跳过代理检测）</button>
@@ -400,6 +412,10 @@ function moreMenu(p, btn) {
       const act = async (fn, msg) => {
         try { await fn(); close(); toast(msg); refresh(); } catch (e) { toast(e.message, 'err', 7000); }
       };
+      const openHeadless = root.querySelector('[data-x=open-headless]');
+      if (openHeadless) openHeadless.onclick = () => act(() => api(`/profiles/${p.id}/launch`, { method: 'POST', body: { headless: true } }), `已无头启动「${p.name}」`);
+      const openHeaded = root.querySelector('[data-x=open-headed]');
+      if (openHeaded) openHeaded.onclick = () => act(() => api(`/profiles/${p.id}/launch`, { method: 'POST', body: { headless: false } }), `已打开「${p.name}」`);
       root.querySelector('[data-x=clone]').onclick = () => act(() => api(`/profiles/${p.id}/clone`, { method: 'POST', body: {} }), '已克隆');
       root.querySelector('[data-x=reseed]').onclick = () => act(() => api(`/profiles/${p.id}/reseed`, { method: 'POST', body: {} }), '指纹已重新生成');
       root.querySelector('[data-x=force]').onclick = () => act(() => api(`/profiles/${p.id}/launch`, { method: 'POST', body: { force: true } }), '已强制打开（注意可能在用真实 IP）');
@@ -417,17 +433,87 @@ function moreMenu(p, btn) {
 
 // ================================================================ 环境编辑弹窗
 
+async function quickCreateDirectProfile(btn) {
+  const prevText = btn ? btn.textContent : '';
+  if (btn) {
+    btn.disabled = true;
+    btn.textContent = '检测本机 IP…';
+  }
+  try {
+    let info = null;
+    let locale = null;
+    try {
+      const r = await api('/ip/check', { method: 'POST', body: { mode: 'direct' } });
+      info = r.info;
+      locale = r.locale;
+    } catch {
+      /* 离线时仍可创建直连环境，打开时会再尝试匹配 */
+    }
+    const prefix = info?.countryCode ? `直连-${info.countryCode}` : '直连环境';
+    const existing = new Set(state.profiles.map((x) => x.name));
+    let seq = 1;
+    let name = `${prefix}-${String(seq).padStart(2, '0')}`;
+    while (existing.has(name)) {
+      seq += 1;
+      name = `${prefix}-${String(seq).padStart(2, '0')}`;
+    }
+    const fp = { autoLocale: true };
+    if (locale?.lang) fp.lang = locale.lang;
+    if (locale?.accept) fp.acceptLang = locale.accept;
+    if (info?.timezone) fp.timezone = info.timezone;
+    else if (locale?.tz) fp.timezone = locale.tz;
+
+    await api('/profiles', {
+      method: 'POST',
+      body: {
+        name,
+        group: state.group === 'all' ? 'default' : state.group,
+        proxy: { mode: 'direct' },
+        fingerprint: fp,
+        lastIpInfo: info,
+      },
+    });
+    if (info) {
+      toast(`已创建直连环境「${name}」· ${info.ip} · ${fp.lang || 'en-US'} · ${fp.timezone || ''}`);
+    } else {
+      toast(`已创建直连环境「${name}」（当前未能检测出口 IP，打开时会自动重新匹配）`);
+    }
+    refresh();
+  } catch (err) {
+    toast(err.message, 'err', 7000);
+  } finally {
+    if (btn && btn.isConnected) {
+      btn.disabled = false;
+      btn.textContent = prevText;
+    }
+  }
+}
+
 function profileModal(p) {
   const isNew = !p;
   const opt = state.options;
   const draft = p ? structuredClone(p) : {
     name: '', group: state.group === 'all' ? 'default' : state.group,
-    shop: '', account: '', notes: '', startUrl: '', engineId: '', automation: false,
-    proxy: { mode: 'none', type: 'socks5', host: '', port: '', username: '', password: '' },
+    shop: '', account: '', notes: '', startUrl: '', engineId: '', automation: false, headless: false,
+    proxy: { mode: 'direct', type: 'socks5', host: '', port: '', username: '', password: '' },
     fingerprint: { platform: 'windows', brand: 'Chrome', lang: 'en-US', acceptLang: 'en-US,en', timezone: 'America/New_York', autoLocale: true, webrtc: 'disabled', seed: 0 },
     window: {},
   };
+  draft.proxy = draft.proxy || { mode: 'direct' };
+  if (!draft.proxy.mode || draft.proxy.mode === 'none') draft.proxy.mode = 'direct';
   let tab = 'basic';
+  let manualLocaleTouched = !isNew;
+  let routePreview = draft.lastIpInfo ? { info: draft.lastIpInfo, locale: null } : null;
+
+  const formatRoutePreview = (res) => {
+    if (!res?.info) return '';
+    const info = res.info;
+    const matchedLang = res.locale?.lang || draft.fingerprint.lang || '';
+    const matchedTz = info.timezone || res.locale?.tz || draft.fingerprint.timezone || '';
+    return `<span class="pill">${esc(info.ip)}</span>
+      <span class="sub"> ${esc(info.country || info.countryCode || '')} ${esc(info.city || '')} · ${esc(matchedTz)}${matchedLang ? ` · 语言 ${esc(matchedLang)}` : ''}${info.latency ? ` · ${info.latency}ms` : ''}</span>
+      ${ipWarnings(info)}`;
+  };
 
   const tabsHtml = () => `
     <div class="tabs">
@@ -454,24 +540,31 @@ function profileModal(p) {
 
     if (tab === 'proxy') {
       const px = draft.proxy || {};
+      const mode = (!px.mode || px.mode === 'none') ? 'direct' : px.mode;
       return `
         <div class="callout">
-          代理是防关联的第一道也是最重要的一道。<b>一个环境固定一个 IP</b>，不要几个店铺共用出口。<br>
-          带账号密码的 SOCKS5 由本地中继完成认证，浏览器只连 <code>127.0.0.1</code>，不会泄露 DNS。
+          多店铺防关联建议<b>一个环境固定一个 IP</b>；若直接使用本机当前网络（含本机已开启的全局/系统代理），选择<b>直连模式</b>即可自动按当前出口 IP 匹配对应语言与时区指纹。
         </div>
         <div class="field"><label>代理来源</label><select class="input" data-f="proxy.mode">
-          <option value="none" ${px.mode === 'none' ? 'selected' : ''}>跟随系统代理设置</option>
-          ${opt.physicalRoute ? `<option value="physical" ${px.mode === 'physical' ? 'selected' : ''}>绕过本机代理（物理网卡直连）</option>` : ''}
-          <option value="pool" ${px.mode === 'pool' ? 'selected' : ''}>从代理池选择</option>
-          <option value="custom" ${px.mode === 'custom' ? 'selected' : ''}>单独填写</option>
+          <option value="direct" ${mode === 'direct' ? 'selected' : ''}>直连模式（使用本机当前 IP）</option>
+          ${opt.physicalRoute ? `<option value="physical" ${mode === 'physical' ? 'selected' : ''}>绕过本机代理（物理网卡直连）</option>` : ''}
+          <option value="pool" ${mode === 'pool' ? 'selected' : ''}>从代理池选择</option>
+          <option value="custom" ${mode === 'custom' ? 'selected' : ''}>单独填写</option>
         </select></div>
-        ${px.mode === 'physical' ? '<div class="hint">网页通过 Wi-Fi 或有线网卡连接。VPN 禁止网卡直连时，网页将无法连接。更改在下次打开环境时生效。</div>' : ''}
-        ${px.mode === 'pool' ? `
+        ${mode === 'direct' ? `
+        <div class="hint" style="margin-bottom:10px">使用电脑当前网络出口（开着代理软件就走当前节点，没开就走本地宽带）。每次打开或检测环境时，自动按当前出口 IP 配置对应的语言、Accept-Language 和时区。</div>
+        <button class="btn" data-x="test-direct">检测当前本机 IP 并匹配指纹</button>
+        <div id="direct-test-result" style="margin-top:10px">${formatRoutePreview(routePreview)}</div>` : ''}
+        ${mode === 'physical' ? `
+        <div class="hint" style="margin-bottom:10px">强制通过 Wi-Fi 或有线网卡直连（跳过本机系统代理）。VPN 禁止网卡直连时网页将无法连接。打开或检测时同样会按物理网卡出口 IP 自动对齐语言和时区。</div>
+        <button class="btn" data-x="test-direct">检测物理网卡出口 IP 并匹配指纹</button>
+        <div id="direct-test-result" style="margin-top:10px">${formatRoutePreview(routePreview)}</div>` : ''}
+        ${mode === 'pool' ? `
         <div class="field"><label>选择代理</label><select class="input" data-f="proxy.poolId">
           <option value="">— 请选择 —</option>
           ${state.proxies.map((x) => `<option value="${esc(x.id)}" ${px.poolId === x.id ? 'selected' : ''}>${esc(x.label)} (${esc(x.type)})</option>`).join('')}
         </select>${state.proxies.length ? '' : '<div class="hint">代理池是空的，先去左侧「代理池」添加。</div>'}</div>` : ''}
-        ${px.mode === 'custom' ? `
+        ${mode === 'custom' ? `
         <div class="row">
           <div class="field" style="flex:0 0 130px"><label>类型</label><select class="input" data-f="proxy.type">
             ${['socks5', 'socks4', 'http', 'https'].map((t) => `<option ${px.type === t ? 'selected' : ''}>${t}</option>`).join('')}
@@ -491,6 +584,9 @@ function profileModal(p) {
       const fp = draft.fingerprint;
       const plat = opt.platforms.find((x) => x.key === fp.platform) || opt.platforms[0];
       const brand = opt.brands.find((x) => x.key === fp.brand) || opt.brands[0];
+      const tzList = fp.timezone && !opt.timezones.includes(fp.timezone)
+        ? [fp.timezone, ...opt.timezones]
+        : opt.timezones;
       return `
         <div class="callout">
           指纹由<b>种子</b>决定：同一个种子 = 同一台"虚拟电脑"，canvas / WebGL / 音频 / 字体噪声每次都一样。<br>
@@ -521,8 +617,8 @@ function profileModal(p) {
         </div>
         <div class="field">
           <label class="check"><input type="checkbox" data-f="fingerprint.autoLocale" ${fp.autoLocale !== false ? 'checked' : ''}>
-            打开时按代理出口 IP 自动校正语言和时区（推荐）</label>
-          <div class="hint">开着它，美国 IP 就会自动配 en-US + America/New_York，避免"IP 在美国、时区在上海"这种一眼假的组合。</div>
+            打开或检测时按当前出口 IP 自动配置语言和时区（推荐）</label>
+          <div class="hint">直连模式、物理网卡直连和代理模式均支持：自动识别当前出口 IP 所在国家与时区，同步设置浏览器语言、Accept-Language 和时区。</div>
         </div>
         <div class="row">
           <div class="field"><label>语言</label><input class="input" data-f="fingerprint.lang" value="${esc(fp.lang)}"></div>
@@ -530,7 +626,7 @@ function profileModal(p) {
         </div>
         <div class="row">
           <div class="field"><label>时区</label><select class="input" data-f="fingerprint.timezone">
-            ${opt.timezones.map((t) => `<option ${fp.timezone === t ? 'selected' : ''}>${esc(t)}</option>`).join('')}
+            ${tzList.map((t) => `<option ${fp.timezone === t ? 'selected' : ''}>${esc(t)}</option>`).join('')}
           </select></div>
           <div class="field"><label>CPU 核心数</label><input class="input" data-f="fingerprint.hardwareConcurrency" value="${esc(fp.hardwareConcurrency || '')}" placeholder="按种子随机"></div>
           <div class="field"><label>WebRTC</label><select class="input" data-f="fingerprint.webrtc">
@@ -562,6 +658,9 @@ function profileModal(p) {
       </select><div class="hint">不同内核支持的设置有差异。指定内核后，打开环境前会检查它是否可用。</div></div>
       <div class="field"><label class="check"><input type="checkbox" data-f="automation" ${draft.automation ? 'checked' : ''}>
         开启自动化端口（Playwright / Puppeteer 可接管）</label></div>
+      <div class="field"><label class="check"><input type="checkbox" data-f="headless" ${draft.headless ? 'checked' : ''}>
+        默认以无头模式启动（后台运行，不显示窗口和 Dock 图标）</label>
+        <div class="hint">适合自动化脚本或 AI 后台操作；需要人工查看或登录时，可在列表或「⋯」菜单临时选择「有界面」打开。</div></div>
       <div class="row">
         <div class="field"><label>窗口宽</label><input class="input" data-f="window.width" value="${esc(draft.window?.width || '')}" placeholder="跟随全局设置"></div>
         <div class="field"><label>窗口高</label><input class="input" data-f="window.height" value="${esc(draft.window?.height || '')}" placeholder="跟随全局设置"></div>
@@ -598,6 +697,18 @@ function profileModal(p) {
         obj[keys[0]] = val;
       };
 
+      const applyDetectedLocale = (info, locale, forceApply = false) => {
+        if (!info) return;
+        routePreview = { info, locale };
+        draft.lastIpInfo = info;
+        if (forceApply || (!manualLocaleTouched && draft.fingerprint.autoLocale !== false)) {
+          if (locale?.lang) draft.fingerprint.lang = locale.lang;
+          if (locale?.accept) draft.fingerprint.acceptLang = locale.accept;
+          if (info.timezone) draft.fingerprint.timezone = info.timezone;
+          else if (locale?.tz) draft.fingerprint.timezone = locale.tz;
+        }
+      };
+
       function bind() {
         root.querySelectorAll('[data-tab]').forEach((el) => {
           el.onclick = () => { tab = el.dataset.tab; rerender(); };
@@ -608,8 +719,12 @@ function profileModal(p) {
           const isCheck = el.type === 'checkbox';
           el.onchange = () => {
             setPath(path, isCheck ? el.checked : el.value);
+            if (['fingerprint.lang', 'fingerprint.acceptLang', 'fingerprint.timezone'].includes(path)) {
+              manualLocaleTouched = true;
+            }
             // 切换代理模式 / 系统 / 品牌时，下面的选项要跟着变
             if (['proxy.mode', 'fingerprint.platform', 'fingerprint.brand'].includes(path)) {
+              if (path === 'proxy.mode') routePreview = null;
               if (path === 'fingerprint.platform') draft.fingerprint.platformVersion = '';
               if (path === 'fingerprint.brand') draft.fingerprint.brandVersion = '';
               rerender();
@@ -633,6 +748,24 @@ function profileModal(p) {
           };
         }
 
+        const testDirectBtn = root.querySelector('[data-x=test-direct]');
+        if (testDirectBtn) {
+          testDirectBtn.onclick = async () => {
+            const out = $('#direct-test-result', root);
+            testDirectBtn.disabled = true;
+            out.innerHTML = '<span class="sub">检测当前出口 IP 中…</span>';
+            try {
+              const mode = draft.proxy?.mode === 'physical' ? 'physical' : 'direct';
+              const r = await api('/ip/check', { method: 'POST', body: { mode } });
+              applyDetectedLocale(r.info, r.locale, draft.fingerprint.autoLocale !== false);
+              if (out.isConnected) out.innerHTML = formatRoutePreview(routePreview);
+            } catch (err) {
+              if (out.isConnected) out.innerHTML = `<span class="pill bad">失败</span> <span class="sub">${esc(err.message)}</span>`;
+            }
+            if (testDirectBtn.isConnected) testDirectBtn.disabled = false;
+          };
+        }
+
         const testBtn = root.querySelector('[data-x=test-proxy]');
         if (testBtn) {
           testBtn.onclick = async () => {
@@ -641,8 +774,10 @@ function profileModal(p) {
             out.innerHTML = '<span class="sub">检测中…</span>';
             try {
               const r = await api('/proxies/check', { method: 'POST', body: draft.proxy });
-              out.innerHTML = `<span class="pill on">${esc(r.info.ip)}</span>
-                <span class="sub"> ${esc(r.info.country)} ${esc(r.info.city)} · ${esc(r.info.timezone)} · ${r.info.latency}ms · ${esc(r.info.isp)}</span>
+              applyDetectedLocale(r.info, r.locale, draft.fingerprint.autoLocale !== false);
+              const langTag = r.locale?.lang ? ` · 语言 ${esc(r.locale.lang)}` : '';
+              out.innerHTML = `<span class="pill">${esc(r.info.ip)}</span>
+                <span class="sub"> ${esc(r.info.country)} ${esc(r.info.city)} · ${esc(r.info.timezone)}${langTag} · ${r.info.latency}ms · ${esc(r.info.isp)}</span>
                 ${ipWarnings(r.info)}`;
             } catch (err) {
               out.innerHTML = `<span class="pill bad">失败</span> <span class="sub">${esc(err.message)}</span>`;
@@ -653,6 +788,20 @@ function profileModal(p) {
       }
 
       bind();
+
+      // 新建直连环境时在后台自动检测一次本机当前 IP，预先对齐语言与时区（不阻塞保存）
+      if (isNew && draft.proxy.mode === 'direct') {
+        api('/ip/check', { method: 'POST', body: { mode: 'direct' } }).then((r) => {
+          if (!root.isConnected || draft.proxy.mode !== 'direct') return;
+          applyDetectedLocale(r.info, r.locale, false);
+          if (tab === 'proxy') {
+            const out = $('#direct-test-result', root);
+            if (out) out.innerHTML = formatRoutePreview(routePreview);
+          } else if (tab === 'fp' && !manualLocaleTouched) {
+            rerender();
+          }
+        }).catch(() => {});
+      }
 
       root.querySelector('[data-x=save]').onclick = async () => {
         if (!draft.name.trim()) { toast('环境名称不能填空', 'err'); return; }
@@ -684,7 +833,7 @@ function batchCreateModal() {
   modal({
     title: '批量创建环境',
     body: `
-      <div class="callout">批量创建时<b>每个环境都会分配独立的随机指纹种子</b>，绝不会出现两个一模一样的浏览器。代理需要创建后再分别绑定。</div>
+      <div class="callout">批量创建时<b>每个环境都会分配独立的随机指纹种子</b>，绝不会出现两个一模一样的浏览器。默认使用直连模式（按当前本机 IP 自动配置语言与时区），也可以创建后再分别绑定代理。</div>
       <div class="row">
         <div class="field"><label>名称前缀</label><input class="input" id="bc-name" value="环境" placeholder="US-Amazon"></div>
         <div class="field" style="flex:0 0 120px"><label>数量</label><input class="input" id="bc-count" value="5" type="number" min="1" max="100"></div>
@@ -699,7 +848,11 @@ function batchCreateModal() {
           <option value="macos">macOS</option>
         </select></div>
       </div>
-      ${state.options.physicalRoute ? '<label class="check"><input type="checkbox" id="bc-physical">绕过本机代理（物理网卡直连）</label>' : ''}`,
+      <div class="field"><label>网络模式</label><select class="input" id="bc-mode">
+        <option value="direct">直连模式（使用本机当前 IP 自动配指纹）</option>
+        ${state.options.physicalRoute ? '<option value="physical">绕过本机代理（物理网卡直连）</option>' : ''}
+      </select></div>
+      <div class="field"><label class="check"><input type="checkbox" id="bc-headless">默认以无头模式启动（后台无窗口）</label></div>`,
     footer: '<button class="btn" data-close>取消</button><button class="btn primary" data-x="go">创建</button>',
     onMount(root, close) {
       root.querySelector('[data-x=go]').onclick = async () => {
@@ -707,7 +860,8 @@ function batchCreateModal() {
           name: $('#bc-name', root).value.trim() || '环境',
           count: Number($('#bc-count', root).value) || 1,
           group: $('#bc-group', root).value,
-          proxy: { mode: $('#bc-physical', root)?.checked ? 'physical' : 'none' },
+          headless: $('#bc-headless', root).checked,
+          proxy: { mode: $('#bc-mode', root)?.value || 'direct' },
           fingerprint: { platform: $('#bc-plat', root).value || undefined },
         };
         try {
@@ -1217,6 +1371,8 @@ setInterval(async () => {
       const p = state.profiles[i];
       return p.id !== entry.user_id || p.name !== entry.name || p.group !== entry.group_id
         || p.notes !== entry.remark || p.running !== entry.running
+        || !!p.headless !== !!entry.headless
+        || !!p.runtime?.headless !== !!entry.runningHeadless
         || (p.runtime?.settingsWarning || '') !== (entry.settingsWarning || '');
     });
     if (changed && canSyncProfiles()) await refresh({ background: true });

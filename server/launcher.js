@@ -1,12 +1,13 @@
 import net from 'node:net';
 import { dockBrowser } from './dock-browser.js';
+import path from 'node:path';
 import fs from 'node:fs';
 import { spawn, execFile, execFileSync } from 'node:child_process';
 import { profileDir, PROFILE_DIR, load, save } from './store.js';
 import { Relay, normalizeUpstream } from './proxy-relay.js';
 import { resolveEngine } from './engines.js';
-import { uaPreview, localeForCountry } from './fingerprint.js';
-import { checkProxy } from './ipcheck.js';
+import { uaPreview, applyIpLocale } from './fingerprint.js';
+import { checkProxy, checkDirectIp } from './ipcheck.js';
 import { attachPatches } from './cdp-stealth.js';
 import { PhysicalRoute } from './physical-route.js';
 import { once } from 'node:events';
@@ -56,6 +57,48 @@ async function gridPosition(index, grid) {
   };
 }
 
+/**
+ * 启动前同步 Chromium 用户数据目录下的 Default/Preferences 语言偏好。
+ * 一旦环境打开过一次，Chromium 会把当时的 accept_languages 持久化到 Preferences；
+ * 如果后续按出口 IP 切换了语言却不更新该文件，HTTP 请求头 Accept-Language 与 navigator.languages 仍会发旧语言。
+ */
+export function syncProfilePreferences(dir, fp) {
+  const defaultDir = path.join(dir, 'Default');
+  const prefFile = path.join(defaultDir, 'Preferences');
+  fs.mkdirSync(defaultDir, { recursive: true });
+
+  let prefs = {};
+  if (fs.existsSync(prefFile)) {
+    try {
+      const parsed = JSON.parse(fs.readFileSync(prefFile, 'utf8'));
+      if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) prefs = parsed;
+    } catch {
+      return;
+    }
+  }
+
+  const accept = String(fp.acceptLang || fp.lang || 'en-US')
+    .split(',')
+    .map((s) => s.trim().split(';')[0])
+    .filter(Boolean)
+    .join(',');
+  if (!accept) return;
+
+  prefs.intl = {
+    ...(prefs.intl && typeof prefs.intl === 'object' ? prefs.intl : {}),
+    accept_languages: accept,
+    selected_languages: accept,
+  };
+
+  const tmp = `${prefFile}.${process.pid}.${Date.now()}.tmp`;
+  try {
+    fs.writeFileSync(tmp, JSON.stringify(prefs), { mode: 0o600 });
+    fs.renameSync(tmp, prefFile);
+  } finally {
+    fs.rmSync(tmp, { force: true });
+  }
+}
+
 export function buildArgs(profile, engine, ctx) {
   const fp = profile.fingerprint;
   const args = [
@@ -71,7 +114,8 @@ export function buildArgs(profile, engine, ctx) {
     `--window-position=${ctx.win.x},${ctx.win.y}`,
   ];
 
-  if (ctx.background) args.push('--headless=new');
+  const useHeadless = Boolean(ctx.headless || ctx.background);
+  if (useHeadless) args.push('--headless=new');
   if (ctx.physicalRoute) {
     args.push(`--proxy-server=socks5://127.0.0.1:${ctx.relayPort}`,
       '--disable-quic',
@@ -109,13 +153,18 @@ export function buildArgs(profile, engine, ctx) {
   args.push(`--accept-lang=${fp.acceptLang}`);
   args.push(`--timezone=${fp.timezone}`);
 
-  // 注意：ICU 默认 locale 不由 --lang 决定，见下面的 applyAppleLanguages()
+  // 注意：ICU 默认 locale 不由 --lang 决定，见下面的 withAppleLanguages() 与 CDP setLocaleOverride
 
   if (fp.customArgs) {
     const extra = String(fp.customArgs).split(/\s+/).filter(Boolean);
     for (const arg of extra) {
-      if (ctx.background && /^--?headless(?:=|$)/i.test(arg) && !['--headless', '--headless=new'].includes(arg)) {
-        throw new Error('AI 后台启动与自定义 headless 参数冲突');
+      if (/^--?headless(?:=|$)/i.test(arg)) {
+        if (ctx.explicitHeaded) {
+          throw new Error('有界面启动与自定义 headless 参数冲突，请先移除自定义启动参数中的 headless 设置');
+        }
+        if (useHeadless && !['--headless', '--headless=new'].includes(arg.toLowerCase())) {
+          throw new Error(ctx.background ? 'AI 后台启动与自定义 headless 参数冲突' : '无头模式与自定义 headless 参数冲突');
+        }
       }
       if (ctx.physicalRoute && /^--?(?:proxy-[^=]+|no-proxy-server|host-resolver-rules|host-rules|enable-quic|force-webrtc-ip-handling-policy)(=|$)/i.test(arg)) {
         throw new Error('物理网卡直连与自定义网络启动参数冲突，请移除 ' + arg.split('=')[0]);
@@ -124,9 +173,10 @@ export function buildArgs(profile, engine, ctx) {
         throw new Error('环境的数据和缓存目录由管理端分配，请移除自定义启动参数中的目录设置');
       }
     }
-    args.push(...extra);
+    args.push(...extra.filter((arg) => !(useHeadless && ['--headless', '--headless=new'].includes(arg.toLowerCase()))));
   }
-  if (profile.startUrl) args.push('--', profile.startUrl);
+  const startUrl = ctx.deferStartUrl ? 'about:blank' : profile.startUrl;
+  if (startUrl) args.push('--', startUrl);
   return args;
 }
 
@@ -138,13 +188,7 @@ export function buildArgs(profile, engine, ctx) {
  * 月份名、货币名、时区名全渲染成中文 —— navigator.language 说 en-US、Intl 说 zh-CN，
  * 自相矛盾，BrowserScan 的 "Language mismatch" 扣分就是这个，CreepJS 也会记一笔。
  *
- * 实测三种办法：LANG/LC_ALL 环境变量无效；命令行传 -AppleLanguages 有效但会被 Chromium
- * 当成网址多开一个垃圾标签页；只有先写 NSUserDefaults 域再启动才既有效又干净。
- *
- * 注意：最终生效的是 Chromium 自带的界面语言包。en-US 有对应的 pak，Intl 就精确到 en-US；
- * 德语只有 de.pak，所以填 de-DE 时 Intl 默认值是 de —— 真实德国电脑上也是这个结果，不是破绽。
- *
- * 只对我们自己打包的内核这么做 —— 系统 Chrome 的偏好域是用户自己的，不能碰。
+ * 只对我们自己打包的内核这么做 —— 系统 Chrome 的偏好域是用户自己的，不能碰（系统 Chrome 由 CDP setLocaleOverride 覆盖）。
  */
 const langLock = { chain: Promise.resolve() };
 
@@ -211,8 +255,8 @@ export function isRunning(id) {
 
 /**
  * 打开一个环境。
- * 默认会先检测代理 —— 代理挂了还硬开，等于用真实 IP 登店铺，这是防关联里最致命的事故，
- * 所以除非显式 force，否则检测不过直接拒绝启动。
+ * - 配置了上游代理时：先检测代理，不通则拒绝启动（除非显式 force），避免误用真实 IP 登店铺；
+ * - 直连模式 / 物理网卡直连时：按实际走的本机出口检测当前 IP，自动对齐语言、Accept-Language 和时区指纹。
  */
 export async function launchProfile(profile, opts = {}) {
   if (closing.has(profile.id)) throw new Error('该环境正在关闭');
@@ -234,55 +278,87 @@ async function startProfile(profile, opts) {
   if (!engine) throw new Error('没有可用的浏览器内核，请先到「内核管理」下载');
 
   const upstream = normalizeUpstream(profile.proxy);
-  const fp = { ...profile.fingerprint };
-  let ipInfo = null;
-
-  if (upstream) {
-    try {
-      ipInfo = await checkProxy(profile.proxy);
-    } catch (err) {
-      if (!opts.force) {
-        throw new Error(`代理不可用，已阻止启动（避免用真实 IP 登录）：${err.message}`);
-      }
-    }
-    if (ipInfo && fp.autoLocale) {
-      const loc = localeForCountry(ipInfo.countryCode);
-      if (loc) {
-        fp.lang = loc.lang;
-        fp.acceptLang = loc.accept;
-      }
-      // 时区用 IP 真实时区，比国家默认值更准
-      if (ipInfo.timezone) fp.timezone = ipInfo.timezone;
-    }
-  }
-
-  // 屏幕分辨率伪装要靠 CDP，所以开着它就必须有调试端口。
-  // 实测开着调试端口并不会被识破：BrowserScan 判 Bot Detection=No，
-  // CreepJS 报 0% stealth，Pixelscan 报 no automated behavior —— 内核做过 CDP 反检测。
-  const needScreenPatch = engine.kind === 'fingerprint' && fp.spoofScreen !== false && fp.screen?.w;
-  const cdpPort = profile.automation || engine.kind === 'system' || needScreenPatch ? await freePort() : 0;
-  const grid = { ...db.settings.windowGrid };
-  if (profile.window?.width) {
-    grid.width = profile.window.width;
-    grid.height = profile.window.height;
-  }
-  const win = await gridPosition(opts.index || 0, grid);
-
-  fs.mkdirSync(profileDir(profile.id), { recursive: true });
-  const relay = opts.physicalRoute ? new PhysicalRoute() : upstream ? new Relay(profile.proxy, profile.name) : null;
+  const isPhysical = Boolean(opts.physicalRoute);
+  const relay = isPhysical ? new PhysicalRoute() : upstream ? new Relay(profile.proxy, profile.name) : null;
   let relayPort = 0;
+  let ipInfo = null;
+  let ipCheckFailed = false;
+  let fp = { ...profile.fingerprint };
+  let cdpPort = 0;
+  let needCdpPatch = false;
+  let deferStartUrl = false;
+  let headless = false;
   let proc;
+
   try {
     if (relay) relayPort = await relay.listen();
-    const args = buildArgs({ ...profile, fingerprint: fp }, engine, { relayPort, cdpPort, win, physicalRoute: opts.physicalRoute, background: opts.background });
-    const headless = args.some(arg => /^--headless(?:=|$)/.test(arg));
-    const executable = headless ? engine.path : await dockBrowser(engine.path, profile.id, profile.name, profile.iconColor);
+
+    if (upstream) {
+      try {
+        ipInfo = await checkProxy(profile.proxy);
+      } catch (err) {
+        if (!opts.force) {
+          throw new Error(`代理不可用，已阻止启动（避免用真实 IP 登录）：${err.message}`);
+        }
+        ipCheckFailed = true;
+      }
+    } else if (!opts.force) {
+      try {
+        ipInfo = isPhysical
+          ? await checkProxy({ type: 'socks5', host: '127.0.0.1', port: relayPort }, 6000)
+          : await checkDirectIp(6000);
+      } catch {
+        ipCheckFailed = true;
+      }
+    }
+
+    if (ipInfo) {
+      fp = applyIpLocale(fp, ipInfo);
+    }
+
+    // 屏幕分辨率伪装要靠 CDP，所以开着它就必须有调试端口。
+    const needScreenPatch = engine.kind === 'fingerprint' && fp.spoofScreen !== false && fp.screen?.w;
+    cdpPort = profile.automation || engine.kind === 'system' || needScreenPatch ? await freePort() : 0;
+    needCdpPatch = Boolean(cdpPort && (engine.kind === 'system' || needScreenPatch));
+    deferStartUrl = Boolean(needCdpPatch && profile.startUrl && profile.startUrl !== 'about:blank');
+
+    const grid = { ...db.settings.windowGrid };
+    if (profile.window?.width) {
+      grid.width = profile.window.width;
+      grid.height = profile.window.height;
+    }
+    const win = await gridPosition(opts.index || 0, grid);
+
+    const dir = profileDir(profile.id);
+    fs.mkdirSync(dir, { recursive: true });
+    syncProfilePreferences(dir, fp);
+
+    const requestedHeadless = typeof opts.headless === 'boolean'
+      ? opts.headless
+      : (opts.background ? true : Boolean(profile.headless));
+    const args = buildArgs({ ...profile, fingerprint: fp }, engine, {
+      relayPort,
+      cdpPort,
+      win,
+      physicalRoute: isPhysical,
+      background: opts.background,
+      headless: requestedHeadless,
+      explicitHeaded: opts.headless === false,
+      deferStartUrl,
+    });
+    headless = args.some((arg) => /^--headless(?:=|$)/i.test(arg));
+    const executable = headless
+      ? engine.path
+      : await dockBrowser(engine.path, profile.id, profile.name, profile.iconColor);
+    const childEnv = { ...process.env };
+    if (fp.timezone) childEnv.TZ = fp.timezone;
+
     proc = await withAppleLanguages(engine, fp, async () => {
-      const child = spawn(executable, args, { stdio: 'ignore', detached: false });
+      const child = spawn(executable, args, { stdio: 'ignore', detached: false, env: childEnv });
       await once(child, 'spawn');
       return child;
     });
-    if (opts.physicalRoute) {
+    if (isPhysical) {
       relay.onExit = () => proc.kill();
       if (relay.exited) {
         proc.kill();
@@ -298,6 +374,7 @@ async function startProfile(profile, opts) {
   const state = {
     pid: proc.pid,
     background: Boolean(opts.background),
+    headless,
     proc,
     relay,
     relayPort,
@@ -307,6 +384,7 @@ async function startProfile(profile, opts) {
     startedAt: Date.now(),
     ipInfo,
     detachStealth: null,
+    settingsWarning: ipCheckFailed && fp.autoLocale !== false ? '未能检测出口 IP，沿用现有语言与时区' : '',
   };
   running.set(profile.id, state);
 
@@ -323,26 +401,33 @@ async function startProfile(profile, opts) {
     running.delete(profile.id);
   });
 
-  if (cdpPort && (engine.kind === 'system' || needScreenPatch)) {
+  if (needCdpPatch) {
     // 系统浏览器要全套补丁，指纹内核只需要补屏幕分辨率
     const mode = engine.kind === 'system' ? 'full' : 'screen';
-    attachPatches(cdpPort, fp, uaPreview(fp), mode)
-      .then((detach) => {
-        if (running.get(profile.id) === state) state.detachStealth = detach;
-        else detach();
-      })
-      .catch((err) => {
-        state.settingsWarning = '部分浏览器设置未能应用';
-        console.error(`[patch] ${profile.name}: ${err.message}`);
-      });
+    try {
+      const detach = await attachPatches(cdpPort, fp, uaPreview(fp), mode, deferStartUrl ? profile.startUrl : '');
+      if (running.get(profile.id) === state) state.detachStealth = detach;
+      else detach();
+    } catch (err) {
+      state.settingsWarning = '部分浏览器设置未能应用';
+      console.error(`[patch] ${profile.name}: ${err.message}`);
+    }
   }
 
-  // 记录一下最近一次的运行信息，列表里能直接看到出口 IP
+  // 记录最近一次运行信息，并在开启 autoLocale 时把本次实际对齐的语言/时区同步回环境，方便列表直接查看
   const stored = db.profiles.find((p) => p.id === profile.id);
   if (stored) {
     stored.lastRunAt = Date.now();
-    stored.lastIpInfo = ipInfo;
-    stored.appliedFingerprint = { lang: fp.lang, timezone: fp.timezone };
+    if (ipInfo) stored.lastIpInfo = ipInfo;
+    if (ipInfo && fp.autoLocale !== false) {
+      stored.fingerprint = {
+        ...stored.fingerprint,
+        lang: fp.lang,
+        acceptLang: fp.acceptLang,
+        timezone: fp.timezone,
+      };
+    }
+    stored.appliedFingerprint = { lang: fp.lang, acceptLang: fp.acceptLang, timezone: fp.timezone };
     try {
       save();
     } catch (err) {
@@ -350,7 +435,15 @@ async function startProfile(profile, opts) {
     }
   }
 
-  return { pid: proc.pid, cdpPort, relayPort, engine: engine.name, ipInfo };
+  return {
+    pid: proc.pid,
+    cdpPort,
+    relayPort,
+    engine: engine.name,
+    headless,
+    ipInfo,
+    fingerprint: { lang: fp.lang, acceptLang: fp.acceptLang, timezone: fp.timezone },
+  };
 }
 
 export async function closeProfile(id) {
@@ -425,6 +518,7 @@ export function adoptOrphans() {
           startedAt: 0,
           ipInfo: null,
           adopted: true,
+          headless: /(?:^|\s)--headless(?:=|\s|$)/i.test(cmd),
         });
         adopted += 1;
       }
@@ -447,6 +541,7 @@ export function runtimeInfo(id) {
     engineName: r.engineName,
     adopted: !!r.adopted,
     background: !!r.background,
+    headless: !!r.headless,
     settingsWarning: r.settingsWarning || '',
     traffic: r.relay?.stats ? { up: r.relay.stats.up, down: r.relay.stats.down, errors: r.relay.stats.errors, lastError: r.relay.stats.lastError } : null,
   };

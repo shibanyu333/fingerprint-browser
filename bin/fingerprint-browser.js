@@ -7,7 +7,7 @@ const commands = {
   ...Object.fromEntries(Object.entries(tabCommands).map(([name, description]) => [name, { description, path: '/api/profiles/:id/connection' }])),
   health: { description: '检查本机管理端', path: '/api/health' },
   list: { description: '列出环境 ID、运行状态和名称', path: '/api/v1/user/list' },
-  start: { description: '按 GUI 中的设置打开环境', path: '/api/profiles/:id/launch', method: 'POST' },
+  start: { description: '打开环境（可用 --headless 无头启动，--headed 强制显示窗口）', path: '/api/profiles/:id/launch', method: 'POST' },
   connect: { description: '获取已开启自动化的运行环境的本机 CDP 地址', path: '/api/profiles/:id/connection' },
   stop: { description: '关闭环境', path: '/api/profiles/:id/close', method: 'POST' },
   trash: { description: '列出回收站中的环境', path: '/api/trash' },
@@ -18,7 +18,7 @@ function printHelp(json) {
   const entries = Object.entries(commands).map(([name, { description, path }]) => ({
     name, arguments: path.includes(':id') ? ['id'] : [], description,
   }));
-  if (json) return console.log(JSON.stringify({ commands: entries, options: ['--port', '--json', '--help', '--url', '--tab', '--selector', '--text'] }));
+  if (json) return console.log(JSON.stringify({ commands: entries, options: ['--port', '--json', '--help', '--headless', '--headed', '--url', '--tab', '--selector', '--text'] }));
   console.log('用法：fingerprint-browser <命令> [--port 端口] [--json]');
   for (const entry of entries) {
     const usage = entry.arguments.length ? entry.name + ' <ID>' : entry.name;
@@ -32,6 +32,8 @@ async function main() {
     allowPositionals: true,
     options: {
       tab: { type: 'string' }, url: { type: 'string' }, selector: { type: 'string' }, text: { type: 'string' },
+      headless: { type: 'boolean' },
+      headed: { type: 'boolean' },
       help: { type: 'boolean', short: 'h' },
       json: { type: 'boolean' },
       port: { type: 'string' },
@@ -48,6 +50,8 @@ async function main() {
     throw new Error(`用法：${command} <环境 ID>，可用 ${command === 'restore' ? 'trash' : 'list'} 查看 ID`);
   }
   if (!singleProfile && positionals.length !== 1) throw new Error(`${command} 无需参数`);
+  if (values.headless && values.headed) throw new Error('--headless 与 --headed 不能同时使用');
+  if ((values.headless || values.headed) && command !== 'start') throw new Error('--headless / --headed 仅适用于 start 命令');
 
   const port = values.port ?? process.env.PORT ?? '3131';
   if (!/^\d+$/.test(port) || Number(port) < 1 || Number(port) > 65535) {
@@ -79,14 +83,19 @@ async function main() {
     const result = await backgroundCommand(command, id, values, request);
     return console.log(JSON.stringify({ ok: true, ...result }, null, values.json ? 0 : 2));
   }
-  const data = await request(path.replace(':id', id), method);
+  const body = command === 'start'
+    ? (values.headless ? { headless: true } : values.headed ? { headless: false } : undefined)
+    : undefined;
+  const data = await request(path.replace(':id', id), method, body);
   if (values.json) return console.log(JSON.stringify(data));
   if (command === 'list') {
     const rows = data.data.list;
     if (!rows.length) return console.log('暂无环境');
     console.log('ID\t状态\t名称');
     for (const row of rows) {
-      const status = typeof row.running === 'boolean' ? (row.running ? '运行中' : '已关闭') : '未知';
+      const status = typeof row.running === 'boolean'
+        ? (row.running ? (row.runningHeadless ? '无头运行' : '运行中') : '已关闭')
+        : '未知';
       const name = String(row.name).replace(/[\x00-\x1f\x7f]/g, ' ');
       const warning = row.settingsWarning ? `（${row.settingsWarning}）` : '';
       console.log(`${row.user_id}\t${status}${warning}\t${name}`);
@@ -104,7 +113,7 @@ async function main() {
   } else if (command === 'health') {
     console.log(`管理端已就绪（${base}）`);
   } else {
-    console.log(`${command === 'start' ? '已打开' : '已关闭'}环境 ${id}`);
+    console.log(`${command === 'start' ? (data.info?.headless ? '已无头启动' : '已打开') : '已关闭'}环境 ${id}`);
   }
 }
 

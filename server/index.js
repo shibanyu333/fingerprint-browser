@@ -2,11 +2,12 @@ import express from 'express';
 import path from 'node:path';
 import fs from 'node:fs';
 import { load, save, newId, ROOT, isProfileId, removeProfileDir, profileDirSize } from './store.js';
-import { buildFingerprint, randomSeed, uaPreview, platformOptions, brandOptions, SCREEN_PRESETS, LOCALE_BY_COUNTRY } from './fingerprint.js';
+import { buildFingerprint, randomSeed, uaPreview, platformOptions, brandOptions, SCREEN_PRESETS, LOCALE_BY_COUNTRY, localeForCountry, applyIpLocale } from './fingerprint.js';
 import { listEngines, installEngine, installState } from './engines.js';
-import { checkProxy } from './ipcheck.js';
+import { checkProxy, checkDirectIp } from './ipcheck.js';
 import { browserWsUrl } from './cdp-stealth.js';
 import { launchProfile, closeProfile, closeAll, isRunning, runtimeInfo, adoptOrphans, running } from './launcher.js';
+import { PhysicalRoute } from './physical-route.js';
 
 const db = load();
 const app = express();
@@ -72,7 +73,7 @@ function withRuntime(profile) {
     ua: uaPreview(profile.fingerprint),
     proxyLabel: proxy ? `${proxy.type}://${proxy.host}:${proxy.port}`
       : hasProxyBinding(profile) ? '代理配置缺失，请重新绑定'
-      : profile.proxy?.mode === 'physical' ? '物理网卡直连' : '跟随系统代理设置',
+      : profile.proxy?.mode === 'physical' ? '物理网卡直连' : '直连模式（本机当前 IP）',
     proxyResolved: !!proxy,
   };
 }
@@ -111,6 +112,13 @@ app.get('/api/state', (req, res) => {
 });
 
 app.get('/api/options', (_req, res) => {
+  let supportedTz = [];
+  try {
+    supportedTz = typeof Intl.supportedValuesOf === 'function' ? Intl.supportedValuesOf('timeZone') : [];
+  } catch {
+    supportedTz = [];
+  }
+  const timezones = [...new Set([...supportedTz, ...Object.values(LOCALE_BY_COUNTRY).map((v) => v.tz).filter(Boolean)])].sort();
   ok(res, {
     projectDir: ROOT,
     backgroundAgents: true,
@@ -119,7 +127,7 @@ app.get('/api/options', (_req, res) => {
     brands: brandOptions(),
     screens: SCREEN_PRESETS,
     countries: Object.entries(LOCALE_BY_COUNTRY).map(([code, v]) => ({ code, ...v })),
-    timezones: [...new Set(Object.values(LOCALE_BY_COUNTRY).map((v) => v.tz))].sort(),
+    timezones,
   });
 });
 
@@ -154,14 +162,15 @@ app.post('/api/profiles', (req, res) => {
         engineId: body.engineId || '',
         startUrl: body.startUrl || '',
         automation: !!body.automation,
+        headless: !!body.headless,
         // 批量创建时每个环境都要有自己的种子，否则等于开了 N 个一模一样的浏览器
-        proxy: body.proxy || { mode: 'none' },
+        proxy: body.proxy || { mode: 'direct' },
         fingerprint: buildFingerprint({ ...(body.fingerprint || {}), seed: count > 1 ? randomSeed() : body.fingerprint?.seed }),
         window: body.window || {},
         createdAt: Date.now(),
         updatedAt: Date.now(),
         lastRunAt: 0,
-        lastIpInfo: null,
+        lastIpInfo: body.lastIpInfo || null,
       };
       db.profiles.push(profile);
       created.push(profile);
@@ -187,6 +196,7 @@ app.put('/api/profiles/:id', (req, res) => {
     engineId: body.engineId ?? p.engineId,
     startUrl: body.startUrl ?? p.startUrl,
     automation: body.automation ?? p.automation,
+    headless: body.headless !== undefined ? !!body.headless : !!p.headless,
     proxy: body.proxy ?? p.proxy,
     window: body.window ?? p.window,
     updatedAt: Date.now(),
@@ -281,7 +291,15 @@ app.post('/api/profiles/:id/launch', async (req, res) => {
   try {
     const background = req.body?.background === true;
     if (background && !p.automation) return fail(res, '请先为该环境开启 AI 自动化', 403);
-    const info = await launchConfiguredProfile(p, { force: !!req.body?.force, index: Number(req.body?.index) || 0, background });
+    const headless = typeof req.body?.headless === 'boolean'
+      ? req.body.headless
+      : (background ? true : !!p.headless);
+    const info = await launchConfiguredProfile(p, {
+      force: !!req.body?.force,
+      index: Number(req.body?.index) || 0,
+      background,
+      headless,
+    });
     ok(res, { info });
   } catch (err) {
     fail(res, err);
@@ -300,6 +318,7 @@ app.post('/api/batch/launch', async (req, res) => {
   const ids = req.body?.ids || [];
   if (!Array.isArray(ids)) return fail(res, '环境 ID 必须为数组');
   const force = !!req.body?.force;
+  const headlessOverride = typeof req.body?.headless === 'boolean' ? req.body.headless : undefined;
   const results = [];
   let slot = 0;
   for (const id of ids) {
@@ -310,9 +329,10 @@ app.post('/api/batch/launch', async (req, res) => {
       continue;
     }
     try {
-      const info = await launchConfiguredProfile(p, { force, index: slot });
+      const useHeadless = typeof headlessOverride === 'boolean' ? headlessOverride : !!p.headless;
+      const info = await launchConfiguredProfile(p, { force, index: slot, headless: useHeadless });
       results.push({ id, name: p.name, ok: true, info });
-      slot += 1;
+      if (!info.headless) slot += 1;
       // 错开一点，避免十几个 Chromium 同时冷启动把机器打满
       await new Promise((r) => setTimeout(r, 900));
     } catch (err) {
@@ -335,16 +355,58 @@ app.post('/api/batch/close-all', async (_req, res) => {
 
 // ---------------------------------------------------------------- 代理
 
+async function checkPhysicalIp(existingPort = 0) {
+  if (existingPort) {
+    return checkProxy({ type: 'socks5', host: '127.0.0.1', port: existingPort }, 10000);
+  }
+  const route = new PhysicalRoute();
+  try {
+    const port = await route.listen();
+    return await checkProxy({ type: 'socks5', host: '127.0.0.1', port }, 10000);
+  } finally {
+    route.close();
+  }
+}
+
+async function checkProfileRoute(p) {
+  if (hasProxyBinding(p)) {
+    const proxy = resolveProxy(p);
+    if (!proxy) throw new Error('代理配置缺失，请重新绑定代理');
+    return checkProxy(proxy);
+  }
+  if (p.proxy?.mode === 'physical') {
+    const rt = running.get(p.id);
+    return checkPhysicalIp(rt?.relayPort || 0);
+  }
+  return checkDirectIp(10000);
+}
+
+app.post('/api/ip/check', async (req, res) => {
+  try {
+    const mode = req.body?.mode || 'direct';
+    const info = mode === 'physical' ? await checkPhysicalIp() : await checkDirectIp(10000);
+    ok(res, { info, locale: localeForCountry(info.countryCode) });
+  } catch (err) {
+    fail(res, err);
+  }
+});
+
 app.post('/api/profiles/:id/check', async (req, res) => {
   const p = db.profiles.find((x) => x.id === req.params.id);
   if (!p) return fail(res, '环境不存在', 404);
-  const proxy = resolveProxy(p);
-  if (!proxy) return fail(res, '该环境没有配置代理');
   try {
-    const info = await checkProxy(proxy);
+    const info = await checkProfileRoute(p);
     p.lastIpInfo = info;
+    if (p.fingerprint?.autoLocale !== false) {
+      p.fingerprint = applyIpLocale(p.fingerprint, info);
+      p.appliedFingerprint = {
+        lang: p.fingerprint.lang,
+        acceptLang: p.fingerprint.acceptLang,
+        timezone: p.fingerprint.timezone,
+      };
+    }
     save();
-    ok(res, { info });
+    ok(res, { info, fingerprint: p.fingerprint, locale: localeForCountry(info.countryCode) });
   } catch (err) {
     fail(res, err);
   }
@@ -352,7 +414,8 @@ app.post('/api/profiles/:id/check', async (req, res) => {
 
 app.post('/api/proxies/check', async (req, res) => {
   try {
-    ok(res, { info: await checkProxy(req.body) });
+    const info = await checkProxy(req.body);
+    ok(res, { info, locale: localeForCountry(info.countryCode) });
   } catch (err) {
     fail(res, err);
   }
@@ -593,10 +656,14 @@ app.get('/api/v1/browser/start', async (req, res) => {
   try {
     if (isRunning(p.id)) {
       const rt = runtimeInfo(p.id);
-      return res.json({ code: 0, msg: 'already running', data: cdpPayload(rt.cdpPort) });
+      return res.json({ code: 0, msg: 'already running', data: { ...cdpPayload(rt.cdpPort), headless: !!rt.headless } });
     }
-    const info = await launchConfiguredProfile({ ...p, automation: true }, { force: req.query.force === '1' });
-    res.json({ code: 0, msg: 'success', data: { ...cdpPayload(info.cdpPort), ip: info.ipInfo?.ip || '' } });
+    const rawHeadless = req.query.headless;
+    const headless = rawHeadless === '1' || rawHeadless === 'true'
+      ? true
+      : (rawHeadless === '0' || rawHeadless === 'false' ? false : !!p.headless);
+    const info = await launchConfiguredProfile({ ...p, automation: true }, { force: req.query.force === '1', headless });
+    res.json({ code: 0, msg: 'success', data: { ...cdpPayload(info.cdpPort), headless: !!info.headless, ip: info.ipInfo?.ip || '' } });
   } catch (err) {
     res.json({ code: -1, msg: err.message });
   }
@@ -611,7 +678,7 @@ app.get('/api/v1/browser/stop', async (req, res) => {
 app.get('/api/v1/browser/active', (req, res) => {
   const p = findProfile(req.query.profile_id || req.query.user_id);
   const rt = p ? runtimeInfo(p.id) : null;
-  res.json({ code: 0, data: { status: rt ? 'Active' : 'Inactive', ...(rt ? cdpPayload(rt.cdpPort) : {}) } });
+  res.json({ code: 0, data: { status: rt ? 'Active' : 'Inactive', ...(rt ? { ...cdpPayload(rt.cdpPort), headless: !!rt.headless } : {}) } });
 });
 
 app.get('/api/v1/user/list', (_req, res) => {
@@ -621,6 +688,8 @@ app.get('/api/v1/user/list', (_req, res) => {
       list: db.profiles.map((p) => ({
         user_id: p.id, name: p.name, group_id: p.group, remark: p.notes,
         running: isRunning(p.id), automation: !!p.automation,
+        headless: !!p.headless,
+        runningHeadless: !!running.get(p.id)?.headless,
         settingsWarning: running.get(p.id)?.settingsWarning || '',
       })),
     },
