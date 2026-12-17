@@ -56,6 +56,12 @@ test('buildArgs handles headless mode and rejects conflicting custom switches', 
   );
 });
 
+test('manager always launches the installed browser without a manager app clone', async () => {
+  const launcher = await readFile(path.join(project, '指纹浏览器.app/Contents/MacOS/run'), 'utf8');
+  assert.doesNotMatch(launcher, /dock-browser|dock-apps/);
+  assert.match(launcher, /--user-data-dir="\$PROJECT\/data\/manager-window"/);
+});
+
 test('legacy launcher creates app bundles only when explicitly requested', async () => {
   const src = await readFile(path.join(project, 'server/launcher.js'), 'utf8');
   assert.ok(src.includes('./dock-browser.js'));
