@@ -12,6 +12,7 @@ import {
   startCapture, stopCapture, stopCaptureForProfile, captureStatus,
   listCaptureRequests, getCaptureRequest, waitForCaptureRequest, exportHar, removeCaptureStorage,
 } from './capture.js';
+import { readProfileCookies } from './cookies.js';
 
 const db = load();
 const app = express();
@@ -726,6 +727,30 @@ app.get('/api/profiles/:id/capture/har', (req, res) => {
       includeWebSockets: req.query.websockets !== '0' && req.query.websockets !== 'false',
     });
     ok(res, { capture, har });
+  } catch (err) {
+    fail(res, err, err.status || 400);
+  }
+});
+
+// ---------------------------------------------------------------- Cookie 导出
+// 通过 CDP Network.getAllCookies 读取完整 Cookie（含 HttpOnly / 加密存储项）。
+// 环境需正在运行并有调试端口；API 只返回数据，导出文件由 CLI 或界面写入。
+
+app.get('/api/profiles/:id/cookies', async (req, res) => {
+  const profile = captureProfile(req, res);
+  if (!profile) return;
+  if (!isRunning(profile.id)) return fail(res, '环境尚未运行，请先打开环境后再导出 Cookie', 409);
+  const port = runtimeInfo(profile.id)?.cdpPort;
+  if (!port) return fail(res, '当前环境没有调试端口，请开启自动化端口或重新打开环境后再导出 Cookie', 409);
+  try {
+    const result = await readProfileCookies(port, { domain: req.query.domain || '' });
+    ok(res, {
+      profileId: profile.id,
+      name: profile.name,
+      count: result.cookies.length,
+      domains: result.domains,
+      cookies: result.cookies,
+    });
   } catch (err) {
     fail(res, err, err.status || 400);
   }

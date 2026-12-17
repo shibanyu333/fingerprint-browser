@@ -20,3 +20,13 @@ npm run --silent cli -- capture-stop <ID> --json
 ```
 
 `capture-wait` 只等待命令调用之后出现的新请求；若请求可能已经开始或已完成，先用 `capture-list --after <seq>` 或 `capture-list --url <关键字>` 查询。抓包记录停止后仍可查询，导出 HAR 用 `capture-har`。
+
+需要导出某个运行中环境的 Cookie 时，用：
+
+```bash
+npm run --silent cli -- cookies <ID> --json
+npm run --silent cli -- cookies <ID> --domain chatgpt.com --out cookies.json
+npm run --silent cli -- cookies <ID> --domain chatgpt.com --out cookies.txt --format netscape
+```
+
+`cookies` 需要环境正在运行并具有调试端口；环境未运行时会返回错误。导出结果含完整登录凭据，不要写入日志或提交到仓库。

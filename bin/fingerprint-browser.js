@@ -1,12 +1,14 @@
 #!/usr/bin/env node
 import { backgroundCommand, tabCommands } from './background-tabs.js';
 import { captureCommands, captureCommand } from './capture-cli.js';
+import { cookieCommands, cookieCommand } from './cookies-cli.js';
 import { parseArgs } from 'node:util';
 import { isProfileId } from '../server/store.js';
 
 const commands = {
   ...Object.fromEntries(Object.entries(tabCommands).map(([name, description]) => [name, { description, path: '/api/profiles/:id/connection' }])),
   ...Object.fromEntries(Object.entries(captureCommands).map(([name, description]) => [name, { description, path: '/api/profiles/:id/capture' }])),
+  ...Object.fromEntries(Object.entries(cookieCommands).map(([name, description]) => [name, { description, path: '/api/profiles/:id/cookies' }])),
   health: { description: '检查本机管理端', path: '/api/health' },
   list: { description: '列出环境 ID、运行状态和名称', path: '/api/v1/user/list' },
   start: { description: '打开环境（可用 --headless 无头启动，--headed 强制显示窗口）', path: '/api/profiles/:id/launch', method: 'POST' },
@@ -29,6 +31,7 @@ function printHelp(json) {
       '--method', '--status', '--type', '--search', '--failed', '--timeout', '--out',
       '--no-bodies', '--no-websockets', '--max-body', '--max-post-data',
       '--max-entries', '--max-ws-frames', '--max-ws-frame-bytes',
+      '--domain', '--format',
     ],
   }));
   console.log('用法：fingerprint-browser <命令> [--port 端口] [--json]');
@@ -48,6 +51,7 @@ async function main() {
       limit: { type: 'string' }, after: { type: 'string' }, before: { type: 'string' }, order: { type: 'string' },
       method: { type: 'string' }, status: { type: 'string' }, type: { type: 'string' }, search: { type: 'string' },
       timeout: { type: 'string' }, out: { type: 'string' },
+      domain: { type: 'string' }, format: { type: 'string' },
       failed: { type: 'boolean' }, 'no-bodies': { type: 'boolean' },
       'max-body': { type: 'string' }, 'max-post-data': { type: 'string' },
       'max-entries': { type: 'string' }, 'max-ws-frames': { type: 'string' },
@@ -98,6 +102,14 @@ async function main() {
       throw error;
     }
     return data;
+  }
+  if (Object.hasOwn(cookieCommands, command)) {
+    const result = await cookieCommand(command, id, values, request);
+    if (typeof result?.__raw === 'string') {
+      process.stdout.write(result.__raw + (result.__rawHasNewline || values.json ? '' : '\n'));
+      return;
+    }
+    return console.log(JSON.stringify({ ok: true, ...result }, null, values.json ? 0 : 2));
   }
   if (Object.hasOwn(captureCommands, command)) {
     const result = await captureCommand(command, id, values, request);

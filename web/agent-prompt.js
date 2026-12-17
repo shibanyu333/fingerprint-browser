@@ -21,6 +21,7 @@ export function agentPrompt(profile, projectDir, port) {
     cli + 'capture-list ' + id + ' --limit 50' + flags,
     cli + 'capture-get ' + id + ' --request 请求ID' + flags,
     '等待新请求可用 capture-wait（--url / --method / --status / --search），导出 HAR 用 capture-har --out 文件，结束后 capture-stop。',
+    '需要导出 Cookie 可用 cookies ' + id + ' --domain 域名 --out 文件（支持 --format json|netscape，需环境运行），Cookie 属于敏感凭据。',
     '本次任务：',
   ].join('\n');
 }

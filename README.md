@@ -174,6 +174,24 @@ npm run --silent cli -- capture-stop env_xxx --json
 - 管理界面环境「⋯」菜单里也有「网络抓包」面板，可开始/停止、查看请求详情和导出 HAR。
 - REST 接口：`POST /api/profiles/<ID>/capture/start|stop|wait`、`GET /api/profiles/<ID>/capture`、`GET /api/profiles/<ID>/capture/requests`、`GET /api/profiles/<ID>/capture/requests/<序号或rN>`、`GET /api/profiles/<ID>/capture/har`。
 
+### 导出 Cookie
+
+环境正在运行且有调试端口时，可以通过浏览器原生 CDP 读取完整 Cookie（包含 HttpOnly 和加密存储项），不会修改网页内容，也不会改动登录态。
+
+```bash
+npm run --silent cli -- cookies env_xxx --json
+npm run --silent cli -- cookies env_xxx --domain chatgpt.com --json
+npm run --silent cli -- cookies env_xxx --out ~/Desktop/cookies.json
+npm run --silent cli -- cookies env_xxx --domain chatgpt.com --out ~/Desktop/cookies.txt --format netscape
+```
+
+- 支持 JSON 数组和 Netscape `cookies.txt` 两种格式，可通过 `--format json|netscape` 指定；省略 `--out` 时输出到标准输出，未指定 `--format` 时 `.txt` 后缀自动使用 Netscape 格式。
+- `--domain chatgpt.com` 会同时匹配 `chatgpt.com` 和 `.chatgpt.com` 等子域。
+- 环境未运行时会返回明确错误，请先打开环境（开启自动化、屏幕伪装或位置自动配置会提供调试端口）。
+- 管理界面「⋯」菜单里的「导出 Cookie」也支持按域名过滤并下载 JSON / Netscape 文件。
+- REST 接口：`GET /api/profiles/<ID>/cookies?domain=...`。
+- Cookie 属于敏感登录凭据，导出的文件默认设为仅当前用户可读写，请妥善保管。
+
 ### 无头模式与窗口启动
 
 - **无头模式（`--headless=new`）**：可在「编辑环境 → 高级」或「批量创建」中勾选「默认以无头模式启动」，也可在环境列表点击「无头」/「无头打开选中」、在「⋯」菜单选择「无头模式打开」，或使用 CLI `start <ID> --headless` 及 `/api/v1/browser/start?profile_id=<ID>&headless=1`。默认无头的环境仍可通过「有界面」按钮或 `start <ID> --headed` 临时打开可见窗口。
@@ -221,6 +239,7 @@ server/
   store.js         JSON 存储（原子写 + 损坏自动备份）
   fingerprint.js   指纹参数生成、国家→语言时区定位映射
   capture.js       内置网络抓包（CDP Network / HAR / WebSocket）
+  cookies.js       Cookie 读取与 JSON / Netscape 导出
   proxy-relay.js   本地代理中继 ★ 解决 SOCKS5 密码认证
   launcher.js      启动编排、窗口排布、进程接管
   ipcheck.js       代理连通性和出口 IP 检测
