@@ -73,15 +73,20 @@ socks5://用户名:密码@1.2.3.4:1080
 指纹种子随环境保存。支持该参数的内核会用种子生成部分浏览器属性，批量创建和克隆环境时会分配新种子。网页最终能读取哪些属性，还取决于实际启动的内核、版本和硬件。
 
 ### 代理与直连模式
-新建环境默认使用「直连模式（使用本机当前 IP）」，也可在环境列表顶部直接点「新建直连环境」一键按当前本机 IP 创建环境。直连模式沿用电脑当前的实际网络出口（本机开着代理软件就走当前节点，没开就走本地宽带），每次打开或点「检测」时自动识别当前出口 IP 的国家与时区，对齐浏览器语言、`Accept-Language` 和时区指纹。
+新建环境默认使用「直连模式（使用本机当前 IP）」，也可在环境列表顶部直接点「新建直连环境」一键按当前本机 IP 创建环境。直连模式沿用电脑当前的实际网络出口（本机开着代理软件就走当前节点，没开就走本地宽带），每次打开或点「检测」时自动识别当前出口 IP 的国家与时区，对齐浏览器语言、`Accept-Language`、时区指纹和 Geolocation 坐标。
 
-若需要无视本机系统代理，可在「代理 IP」→「代理来源」选择「绕过本机代理（物理网卡直连）」（批量创建也可选择）。物理网卡直连通过只监听本机的 SOCKS5 服务转发网页请求，把域名解析和 TCP 连接绑定到可用的有线网卡或 Wi-Fi，同样会在打开或检测时按物理网卡出口 IP 自动对齐语言和时区。系统强制 VPN 或网络过滤器仍可能拦截连接，物理网卡不可用时该环境不会回退到系统代理。首次启用时使用 Xcode 命令行工具编译本机组件，之后复用缓存。
+若需要无视本机系统代理，可在「代理 IP」→「代理来源」选择「绕过本机代理（物理网卡直连）」（批量创建也可选择）。物理网卡直连通过只监听本机的 SOCKS5 服务转发网页请求，把域名解析和 TCP 连接绑定到可用的有线网卡或 Wi-Fi，同样会在打开或检测时按物理网卡出口 IP 自动对齐语言、时区和 Geolocation 坐标。系统强制 VPN 或网络过滤器仍可能拦截连接，物理网卡不可用时该环境不会回退到系统代理。首次启用时使用 Xcode 命令行工具编译本机组件，之后复用缓存。
 
 环境也可以引用代理池，或保存单独的代理设置。配置上游代理后，管理端通过本机中继连接上游。出口检测会向 ip-api.com（HTTP）和 ipwho.is（HTTPS）查询出口位置，两家服务会收到查询流量的出口 IP。使用 HTTPS 上游代理时会验证证书和主机名。
 
-### 自动校正语言时区
-默认开着，直连模式、物理网卡直连和上游代理模式均支持。打开或检测环境时会先查实际出口 IP 所在国家与时区，自动同步语言、`Accept-Language`、时区与浏览器 `Default/Preferences` 语言偏好，并回写到环境列表中展示。
-避免「IP 显示在美国、语言却是中文或时区是 Asia/Shanghai」这种一眼假的组合。
+### 自动校正语言、时区与地理位置
+默认开着（环境指纹里的「按当前出口 IP 自动配置」），直连模式、物理网卡直连和上游代理模式均支持。打开或检测环境时会先查实际出口 IP 所在国家、时区与城市坐标，自动同步：
+
+- 浏览器语言、`Accept-Language` 与 `Default/Preferences` 语言偏好
+- 时区（启动参数、`TZ`、Intl 时区覆盖）
+- Geolocation 坐标与定位权限（通过 CDP `Emulation.setGeolocationOverride` 下发，精度按 IP 城市级定位）
+
+结果会回写到环境列表中展示。避免「IP 显示在美国、语言却是中文或时区是 Asia/Shanghai」这种一眼假的组合；坐标只做到城市级，不伪装街道级精确位置。IP 检测失败时沿用环境中已保存的语言/时区/位置并给出提示。
 
 ### 代理不通会拒绝启动
 这是故意的。代理挂了还硬开，等于用你家真实 IP 去登店铺后台 —— 防关联做的所有努力
@@ -145,6 +150,30 @@ npm run --silent cli -- tab-click env_xxx --tab TAB_ID --selector '#submit'
 
 `agent` 会复用现有窗口。环境未运行时，它使用同一份 Cookie 和已保存的代理设置启动无头浏览器。后台新建页返回自己的 tabId，读取、点击和填写按这个 ID 定位。需要人手操作的页面可通过正常的「打开」或「有界面」启动可见窗口。该交互参考了 [Agent Tab Bridge](https://github.com/shibanyu333/agent-tab-bridge) 的后台标签页设计。
 
+### 内置网络抓包（面向 AI / 脚本）
+
+每个环境都可以直接抓取其网页请求，不需要安装代理或 CA 证书。实现复用浏览器原生 **CDP Network 域**，设计参考了 Playwright 的事件缓冲模型、Chrome DevTools 的 Network 面板、HAR 1.2 格式以及 mitmproxy 的按序记录思路；数据保存在 `data/captures/<环境ID>/`，包含请求头、Cookie、请求体和响应体，属于敏感数据，请与 `data/db.json` 一并保管。
+
+开始前环境必须正在运行并有调试端口。开启「自动化端口」、使用默认的屏幕伪装或位置自动配置时都会提供调试端口；如果环境没有调试端口，`capture-start` 会提示先开启后重开环境。抓包会覆盖当前已打开的页面以及之后新开的标签页。
+
+```bash
+npm run --silent cli -- capture-start env_xxx --json
+npm run --silent cli -- capture-status env_xxx --json
+npm run --silent cli -- capture-list env_xxx --limit 50 --json
+npm run --silent cli -- capture-list env_xxx --method POST --status 4xx --url /api/ --json
+npm run --silent cli -- capture-get env_xxx --request r12 --json
+npm run --silent cli -- capture-wait env_xxx --method POST --url /api/login --timeout 15 --json
+npm run --silent cli -- capture-har env_xxx --out capture.har
+npm run --silent cli -- capture-stop env_xxx --json
+```
+
+- 记录 HTTP 请求/响应（method、URL、状态、请求/响应头、请求体、响应体、耗时、失败信息）和 WebSocket 握手及收发帧。
+- 响应体默认保存（单条上限 1 MiB，可用 `--max-body` 调整；`--no-bodies` 只记元数据），每条请求有递增序号 `seq`，`capture-list --after <seq>` 可增量拉取。
+- `capture-wait` 适合 AI 工作流：先发命令等待下一条匹配的新请求（可按 URL、方法、状态码、关键字过滤），拿到完整响应体后再继续操作页面；若请求在等待开始前已完成，用 `capture-list --after <seq>` 查询。
+- `capture-har` 导出标准 HAR 1.2，可直接放进 Chrome DevTools 或兼容工具分析；停止抓包后记录仍可查询和导出（默认保留最近 30 次）。
+- 管理界面环境「⋯」菜单里也有「网络抓包」面板，可开始/停止、查看请求详情和导出 HAR。
+- REST 接口：`POST /api/profiles/<ID>/capture/start|stop|wait`、`GET /api/profiles/<ID>/capture`、`GET /api/profiles/<ID>/capture/requests`、`GET /api/profiles/<ID>/capture/requests/<序号或rN>`、`GET /api/profiles/<ID>/capture/har`。
+
 ### 无头模式与窗口启动
 
 - **无头模式（`--headless=new`）**：可在「编辑环境 → 高级」或「批量创建」中勾选「默认以无头模式启动」，也可在环境列表点击「无头」/「无头打开选中」、在「⋯」菜单选择「无头模式打开」，或使用 CLI `start <ID> --headless` 及 `/api/v1/browser/start?profile_id=<ID>&headless=1`。默认无头的环境仍可通过「有界面」按钮或 `start <ID> --headed` 临时打开可见窗口。
@@ -190,7 +219,8 @@ npm run --silent cli -- tab-click env_xxx --tab TAB_ID --selector '#submit'
 server/
   index.js         REST API + 静态服务
   store.js         JSON 存储（原子写 + 损坏自动备份）
-  fingerprint.js   指纹参数生成、国家→语言时区映射
+  fingerprint.js   指纹参数生成、国家→语言时区定位映射
+  capture.js       内置网络抓包（CDP Network / HAR / WebSocket）
   proxy-relay.js   本地代理中继 ★ 解决 SOCKS5 密码认证
   launcher.js      启动编排、窗口排布、进程接管
   ipcheck.js       代理连通性和出口 IP 检测
@@ -201,4 +231,5 @@ bin/               命令行入口
 browsers/          下载的浏览器内核（大小随版本变化）
 profiles/          各环境的 Cookie / 登录态 ★ 记得备份
 data/db.json       全部配置 ★ 记得备份
+data/captures/     抓包记录（含请求/响应体，按环境分目录）
 ```

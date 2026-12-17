@@ -16,6 +16,11 @@ export function agentPrompt(profile, projectDir, port) {
     cli + 'tab-click ' + id + ' --tab TAB_ID --selector "CSS"' + flags,
     cli + 'tab-fill ' + id + ' --tab TAB_ID --selector "CSS" --text "填写内容"' + flags,
     '全程在指定标签页后台操作，保留我的前台窗口、其他标签页及现有连接。完成后读取页面确认结果。',
+    '需要查看网页发出的网络请求（抓包）时，先确保环境已运行：',
+    cli + 'capture-start ' + id + flags,
+    cli + 'capture-list ' + id + ' --limit 50' + flags,
+    cli + 'capture-get ' + id + ' --request 请求ID' + flags,
+    '等待新请求可用 capture-wait（--url / --method / --status / --search），导出 HAR 用 capture-har --out 文件，结束后 capture-stop。',
     '本次任务：',
   ].join('\n');
 }

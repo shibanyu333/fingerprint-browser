@@ -157,8 +157,9 @@ export function buildFingerprint(input = {}) {
     lang: input.lang || 'en-US',
     acceptLang: input.acceptLang || 'en-US,en',
     timezone: input.timezone || 'America/New_York',
-    // 跟随出口 IP：打开或检测时用实际出口 IP 的国家覆盖语言/时区
+    // 跟随出口 IP：打开或检测时用实际出口 IP 的国家/位置覆盖语言、时区和地理定位
     autoLocale: input.autoLocale !== false,
+    geolocation: normalizeGeolocation(input.geolocation),
     webrtc: input.webrtc || 'disabled', // disabled = 只走代理，不泄露真实内网/公网 IP
     screen: { w: screen.w, h: screen.h },
     // 内核没有屏幕参数，不伪装的话 screen.* 会直接暴露这台 Mac 的真实分辨率
@@ -213,7 +214,33 @@ export function localeForCountry(code) {
   }
 }
 
-/** 根据出口 IP 检测结果更新指纹的语言、Accept-Language 与时区（仅在 autoLocale 未关闭时生效） */
+export function normalizeGeolocation(input) {
+  if (!input || typeof input !== 'object') return null;
+  const latitude = Number(input.latitude ?? input.lat);
+  const longitude = Number(input.longitude ?? input.lon ?? input.lng);
+  if (!Number.isFinite(latitude) || !Number.isFinite(longitude)) return null;
+  if (latitude < -90 || latitude > 90 || longitude < -180 || longitude > 180) return null;
+  const accuracy = Number(input.accuracy);
+  return {
+    latitude,
+    longitude,
+    accuracy: Number.isFinite(accuracy) && accuracy > 0 ? Math.round(accuracy) : 100,
+  };
+}
+
+function geolocationFromIp(ipInfo) {
+  return normalizeGeolocation({
+    latitude: ipInfo.latitude ?? ipInfo.lat,
+    longitude: ipInfo.longitude ?? ipInfo.lon ?? ipInfo.lng,
+    accuracy: ipInfo.accuracy,
+  });
+}
+
+/**
+ * 根据出口 IP 检测结果更新指纹的语言、Accept-Language、时区与地理位置
+ * （仅在 autoLocale 未关闭时生效）。地理位置坐标用于 CDP Geolocation 覆盖，
+ * 与出口 IP 所在城市保持同一区域，避免出现「IP 在美国、定位在上海」。
+ */
 export function applyIpLocale(fp, ipInfo) {
   if (!fp || !ipInfo || fp.autoLocale === false) return { ...fp };
   const next = { ...fp };
@@ -224,5 +251,10 @@ export function applyIpLocale(fp, ipInfo) {
     if (!ipInfo.timezone && loc.tz) next.timezone = loc.tz;
   }
   if (ipInfo.timezone) next.timezone = ipInfo.timezone;
+  const geolocation = geolocationFromIp(ipInfo);
+  if (geolocation) next.geolocation = geolocation;
   return next;
 }
+
+/** @deprecated 保留旧名字给已有测试/调用方；与 applyIpLocale 等价 */
+export const applyIpFingerprint = applyIpLocale;

@@ -34,6 +34,17 @@ clientRects / UA / 时区，由 `--fingerprint=<种子>` 一个参数统一驱�
 --proxy-server                     ⚠️ 官方明确不支持带密码认证
 ```
 
+## 内置抓包的设计参考（自研实现，未拷贝代码）
+
+| 项目 / 规范 | 参考点 |
+|---|---|
+| [Chrome DevTools Protocol](https://chromedevtools.github.io/devtools-protocol/) `Network` 域 | 直接复用浏览器原生的请求/响应/响应体/WebSocket 事件，不装 CA 证书 |
+| [Playwright](https://github.com/microsoft/playwright) | 按 `requestId` 关联请求、响应与响应体，自动 attach 新标签页和 iframe |
+| [HAR 1.2 规范](http://www.softwareishard.com/blog/har-12-spec/) / chrome-har | `capture-har` 导出的交换格式，可被 DevTools 等工具打开 |
+| [mitmproxy](https://github.com/mitmproxy/mitmproxy) | 按序记录、按条件过滤查询、保留敏感数据的本地存储边界 |
+
+抓包代码位于 `server/capture.js`，CLI 位于 `bin/capture-cli.js`，实现和文档均为本项目自研。
+
 ## 评估过但没用的项目
 
 | 项目 | 许可证 | 不用的原因 |

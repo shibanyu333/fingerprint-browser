@@ -1,0 +1,247 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { once } from 'node:events';
+import { execFile, spawn } from 'node:child_process';
+import { promisify } from 'node:util';
+import { cp, symlink, mkdtemp, readFile, rm } from 'node:fs/promises';
+import { existsSync } from 'node:fs';
+import http from 'node:http';
+import os from 'node:os';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { setTimeout as delay } from 'node:timers/promises';
+import { filterRequests, buildHar } from '../server/capture.js';
+import { buildFingerprint, applyIpLocale } from '../server/fingerprint.js';
+
+const project = fileURLToPath(new URL('../', import.meta.url));
+const run = promisify(execFile);
+
+test('request filters and HAR builder produce agent-friendly query results', () => {
+  const entries = [
+    {
+      id: 'r1', seq: 1, state: 'complete', method: 'GET', url: 'https://shop.example/',
+      status: 200, mimeType: 'text/html', resourceType: 'Document', startedAt: 1000,
+      durationMs: 50, targetId: 'tab-a', requestHeaders: { Accept: 'text/html' },
+      responseHeaders: { 'Content-Type': 'text/html' }, postData: null,
+      responseBody: { text: '<html></html>', base64Encoded: false, size: 13, truncated: false },
+      failed: false, errorText: '',
+    },
+    {
+      id: 'r2', seq: 2, state: 'complete', method: 'POST', url: 'https://shop.example/api/login',
+      status: 401, mimeType: 'application/json', resourceType: 'XHR', startedAt: 2000,
+      durationMs: 120, targetId: 'tab-a', requestHeaders: { 'Content-Type': 'application/json' },
+      responseHeaders: { 'Content-Type': 'application/json' }, postData: '{"user":"qa"}',
+      responseBody: { text: '{"error":"denied"}', base64Encoded: false, size: 19, truncated: false },
+      failed: false, errorText: '',
+    },
+    {
+      id: 'r3', seq: 3, state: 'failed', method: 'GET', url: 'https://cdn.example/ad.js',
+      status: null, mimeType: '', resourceType: 'Script', startedAt: 3000,
+      durationMs: 30, targetId: 'tab-b', failed: true, errorText: 'net::ERR_BLOCKED',
+      requestHeaders: {}, responseHeaders: {}, responseBody: null,
+    },
+  ];
+
+  assert.deepEqual(filterRequests(entries, { method: 'post' }).map((e) => e.id), ['r2']);
+  assert.deepEqual(filterRequests(entries, { status: '4xx' }).map((e) => e.id), ['r2']);
+  assert.deepEqual(filterRequests(entries, { type: 'Document' }).map((e) => e.id), ['r1']);
+  assert.deepEqual(filterRequests(entries, { after: 1 }).map((e) => e.id), ['r2', 'r3']);
+  assert.deepEqual(filterRequests(entries, { failed: true }).map((e) => e.id), ['r3']);
+  assert.deepEqual(filterRequests(entries, { search: 'denied' }).map((e) => e.id), ['r2']);
+  assert.deepEqual(filterRequests(entries, { tab: 'tab-b' }).map((e) => e.id), ['r3']);
+  assert.deepEqual(filterRequests(entries, { order: 'desc' }).map((e) => e.id), ['r3', 'r2', 'r1']);
+
+  const har = buildHar({ profileId: 'env_test' }, entries);
+  assert.equal(har.log.version, '1.2');
+  assert.equal(har.log.entries.length, 3);
+  const login = har.log.entries[1];
+  assert.equal(login.request.method, 'POST');
+  assert.equal(login.request.postData.text, '{"user":"qa"}');
+  assert.equal(login.response.status, 401);
+  assert.equal(login.response.content.text, '{"error":"denied"}');
+  assert.equal(har.log.entries[2]._failureText, 'net::ERR_BLOCKED');
+});
+
+test('applyIpLocale aligns language, timezone and geolocation from an IP result', () => {
+  const base = buildFingerprint({ autoLocale: true });
+  const updated = applyIpLocale(base, {
+    countryCode: 'JP', timezone: 'Asia/Tokyo', latitude: 35.68, longitude: 139.76,
+  });
+  assert.equal(updated.lang, 'ja-JP');
+  assert.equal(updated.timezone, 'Asia/Tokyo');
+  assert.deepEqual(updated.geolocation, { latitude: 35.68, longitude: 139.76, accuracy: 100 });
+
+  const manual = buildFingerprint({ autoLocale: false, geolocation: { latitude: 1, longitude: 2 } });
+  const unchanged = applyIpLocale(manual, { countryCode: 'US', timezone: 'America/New_York', latitude: 40, longitude: -74 });
+  assert.deepEqual(unchanged.geolocation, { latitude: 1, longitude: 2, accuracy: 100 });
+
+  const invalid = applyIpLocale(base, { countryCode: 'US', latitude: 999, longitude: 1 });
+  assert.equal(invalid.geolocation, null);
+});
+
+test('built-in capture records requests and bodies for agents through CLI/API and exports HAR', {
+  skip: process.platform !== 'darwin' || !existsSync('/Applications/Google Chrome.app'),
+  timeout: 90000,
+}, async (t) => {
+  const root = await mkdtemp(path.join(os.tmpdir(), 'fpb-capture-test-'));
+  const fixture = http.createServer((req, res) => {
+    if (req.url.startsWith('/api/data')) {
+      let body = '';
+      req.on('data', (chunk) => { body += chunk; });
+      req.on('end', () => {
+        res.setHeader('Content-Type', 'application/json');
+        res.setHeader('X-Fixture', 'yes');
+        res.end(JSON.stringify({ ok: true, echoed: body }));
+      });
+      return;
+    }
+    res.setHeader('Content-Type', 'text/html; charset=utf-8');
+    res.end(`<title>Capture fixture</title><script>
+      setTimeout(() => {
+        fetch('/api/data?x=1', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ hello: 'capture' }),
+        }).then(r => r.json()).then(d => {
+          document.title = 'Capture done ' + d.ok;
+        });
+      }, 1200);
+    </script>`);
+  });
+  fixture.listen(0, '127.0.0.1');
+  await once(fixture, 'listening');
+  const fixtureUrl = `http://127.0.0.1:${fixture.address().port}/`;
+
+  const probe = http.createServer().listen(0, '127.0.0.1');
+  await once(probe, 'listening');
+  const port = probe.address().port;
+  await new Promise((resolve) => probe.close(resolve));
+  let service;
+  t.after(async () => {
+    if (service && service.exitCode === null && service.signalCode === null) {
+      const end = once(service, 'exit');
+      service.kill('SIGTERM');
+      await end;
+    }
+    await new Promise((resolve) => fixture.close(resolve));
+    await rm(root, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
+  });
+  const files = ['bin', 'web', 'server', 'package.json'];
+  await Promise.all(files.map((f) => cp(path.join(project, f), path.join(root, f), { recursive: true })));
+  await symlink(path.join(project, 'node_modules'), path.join(root, 'node_modules'));
+  const base = 'http://127.0.0.1:' + port;
+  service = spawn(process.execPath, ['server/index.js'], {
+    cwd: root, env: { ...process.env, PORT: String(port) }, stdio: 'ignore',
+  });
+  for (let i = 0; i < 200; i++) {
+    if (await fetch(base + '/api/health').then((r) => r.ok, () => false)) break;
+    await delay(100);
+  }
+  async function api(route, method = 'GET', body) {
+    const res = await fetch(base + '/api' + route, {
+      method,
+      headers: body ? { 'Content-Type': 'application/json' } : undefined,
+      body: body ? JSON.stringify(body) : undefined,
+    });
+    const data = await res.json();
+    assert.equal(res.ok, true, route + ' HTTP ' + res.status + ' ' + JSON.stringify(data));
+    return data;
+  }
+  async function cli(...args) {
+    const { stdout } = await run(process.execPath, ['bin/fingerprint-browser.js', ...args, '--port', String(port), '--json'], { cwd: root });
+    return JSON.parse(stdout);
+  }
+
+  const created = await api('/profiles', 'POST', {
+    name: 'Capture QA',
+    automation: true,
+    engineId: 'system-chrome',
+    startUrl: 'about:blank',
+  });
+  const profile = created.created[0];
+  await api(`/profiles/${profile.id}/launch`, 'POST', { headless: true, force: true });
+
+  const started = await cli('capture-start', profile.id);
+  assert.equal(started.ok, true);
+  assert.equal(started.active, true);
+  assert.match(started.capture.id, /^cap_/);
+
+  const status = await cli('capture-status', profile.id);
+  assert.equal(status.active, true);
+
+  const opened = await cli('tab-open', profile.id, '--url', fixtureUrl);
+  assert.ok(opened.tabId);
+  const waited = await cli('capture-wait', profile.id, '--method', 'POST', '--url', '/api/data', '--timeout', '12');
+  assert.equal(waited.request.method, 'POST');
+  assert.match(waited.request.url, /\/api\/data\?x=1$/);
+  assert.equal(waited.request.status, 200);
+  assert.match(waited.request.postData, /capture/);
+  assert.equal(waited.request.responseBody.base64Encoded, false);
+  assert.match(waited.request.responseBody.text, /"ok":true/);
+  assert.match(waited.request.responseBody.text, /"echoed":"\{\\"hello\\":\\"capture\\"\}"/);
+
+  const again = await cli('capture-get', profile.id, '--request', waited.request.id);
+  assert.equal(again.request.id, waited.request.id);
+  const header = (headers, name) => {
+    const hit = Object.entries(headers).find(([key]) => key.toLowerCase() === name.toLowerCase());
+    return hit?.[1];
+  };
+  assert.equal(header(again.request.requestHeaders, 'content-type'), 'application/json');
+  assert.equal(header(again.request.responseHeaders, 'x-fixture'), 'yes');
+
+  const listed = await cli('capture-list', profile.id, '--method', 'POST', '--url', '/api/data');
+  assert.ok(listed.requests.some((r) => r.id === waited.request.id));
+
+  const limited = await cli('capture-list', profile.id, '--limit', '1');
+  assert.ok(limited.requests.length <= 1);
+  assert.ok(limited.nextSeq >= 1);
+
+  const harPath = path.join(root, 'out.har');
+  const exported = await cli('capture-har', profile.id, '--out', harPath);
+  assert.ok(exported.entries >= listed.total);
+  const har = JSON.parse(await readFile(harPath, 'utf8'));
+  assert.equal(har.log.version, '1.2');
+  assert.ok(har.log.entries.some((e) => e.request.url.includes('/api/data') && e.request.postData?.text.includes('capture')));
+
+  // 不带 --out 时 CLI 直接输出纯 HAR JSON，可直接重定向给其他工具
+  const raw = await run(process.execPath, ['bin/fingerprint-browser.js', 'capture-har', profile.id, '--port', String(port), '--json'], { cwd: root });
+  const stdoutHar = JSON.parse(raw.stdout);
+  assert.equal(stdoutHar.log.version, '1.2');
+  assert.ok(stdoutHar.log.entries.some((e) => e.request.url.includes('/api/data')));
+
+  const firstCaptureId = started.capture.id;
+  const stopped = await cli('capture-stop', profile.id);
+  assert.equal(stopped.active, false);
+  assert.equal(stopped.capture.id, firstCaptureId);
+  assert.ok(stopped.capture.endedAt > 0);
+
+  // 停止后仍能从磁盘读取记录，并能按 capture ID 精确查看状态
+  const history = await cli('capture-status', profile.id, '--capture', firstCaptureId);
+  assert.equal(history.active, false);
+  assert.equal(history.capture.id, firstCaptureId);
+  assert.equal(history.capture.status, 'stopped');
+  const afterStop = await cli('capture-list', profile.id, '--capture', firstCaptureId, '--url', '/api/data');
+  assert.ok(afterStop.requests.some((r) => r.id === waited.request.id));
+  const storedDetail = await cli('capture-get', profile.id, '--request', waited.request.id, '--capture', firstCaptureId);
+  assert.match(storedDetail.request.responseBody.text, /"ok":true/);
+
+  // 所有 capture-start 参数都能从 CLI 传入并写入抓包元数据
+  const second = await cli('capture-start', profile.id,
+    '--no-bodies', '--max-body', '2048', '--max-post-data', '4096',
+    '--max-entries', '500', '--max-ws-frames', '10', '--max-ws-frame-bytes', '1024');
+  assert.equal(second.active, true);
+  assert.equal(second.capture.options.captureBodies, false);
+  assert.equal(second.capture.options.maxBodyBytes, 2048);
+  assert.equal(second.capture.options.maxPostDataBytes, 4096);
+  assert.equal(second.capture.options.maxEntries, 500);
+  assert.equal(second.capture.options.maxWebSocketFrames, 10);
+  assert.equal(second.capture.options.maxWebSocketFrameBytes, 1024);
+  const statusSecond = await cli('capture-status', profile.id, '--capture', second.capture.id);
+  assert.equal(statusSecond.active, true);
+  const oldStatus = await cli('capture-status', profile.id, '--capture', firstCaptureId);
+  assert.equal(oldStatus.active, false);
+  assert.equal(oldStatus.capture.id, firstCaptureId);
+  const stoppedSecond = await cli('capture-stop', profile.id, '--capture', second.capture.id);
+  assert.equal(stoppedSecond.capture.id, second.capture.id);
+  assert.equal(stoppedSecond.active, false);
+});

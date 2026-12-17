@@ -189,3 +189,89 @@ test('real Chrome applies target language, Accept-Language, Intl locale and time
   assert.equal(data.intlLocale, 'ja-JP');
   assert.equal(data.intlTz, 'Asia/Tokyo');
 });
+
+test('real Chrome receives geolocation override aligned with IP location', {
+  skip: process.platform !== 'darwin' || !fs.existsSync('/Applications/Google Chrome.app'),
+  timeout: 30000,
+}, async (t) => {
+  const srv = http.createServer((_req, res) => {
+    res.setHeader('Content-Type', 'text/html; charset=utf-8');
+    res.end('<title>Geo fixture</title>');
+  });
+  srv.listen(0, '127.0.0.1');
+  await once(srv, 'listening');
+  const targetUrl = `http://127.0.0.1:${srv.address().port}/`;
+
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'fpb-chrome-geo-'));
+  const probe = http.createServer();
+  probe.listen(0, '127.0.0.1');
+  await once(probe, 'listening');
+  const cdpPort = probe.address().port;
+  await new Promise((resolve) => probe.close(resolve));
+
+  let child;
+  let detach;
+  t.after(async () => {
+    detach?.();
+    if (child && child.exitCode === null && child.signalCode === null) {
+      const exited = once(child, 'exit');
+      child.kill('SIGTERM');
+      await exited;
+    }
+    await new Promise((resolve) => srv.close(resolve));
+    fs.rmSync(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
+  });
+
+  const fp = applyIpLocale(buildFingerprint({ platform: 'windows' }), {
+    countryCode: 'JP',
+    timezone: 'Asia/Tokyo',
+    latitude: 35.68,
+    longitude: 139.76,
+  });
+  assert.deepEqual(fp.geolocation, { latitude: 35.68, longitude: 139.76, accuracy: 100 });
+
+  const chrome = '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome';
+  child = spawn(chrome, [
+    `--user-data-dir=${dir}`,
+    '--headless=new',
+    '--no-first-run',
+    '--no-default-browser-check',
+    '--use-mock-keychain',
+    `--remote-debugging-port=${cdpPort}`,
+    'about:blank',
+  ], { stdio: 'ignore', env: { ...process.env, TZ: fp.timezone } });
+
+  detach = await attachPatches(cdpPort, fp, uaPreview(fp), 'screen', targetUrl);
+
+  let coords = null;
+  for (let i = 0; i < 40 && !coords; i++) {
+    const targets = await (await fetch(`http://127.0.0.1:${cdpPort}/json/list`)).json();
+    const page = targets.find((x) => x.type === 'page' && x.url.startsWith(targetUrl));
+    if (page?.webSocketDebuggerUrl) {
+      const ws = new WebSocket(page.webSocketDebuggerUrl);
+      await once(ws, 'open');
+      const reply = once(ws, 'message');
+      ws.send(JSON.stringify({
+        id: 1,
+        method: 'Runtime.evaluate',
+        params: {
+          expression: 'new Promise((resolve) => navigator.geolocation.getCurrentPosition('
+            + 'p => resolve(JSON.stringify({ lat: p.coords.latitude, lng: p.coords.longitude, acc: p.coords.accuracy })), '
+            + 'e => resolve("ERR " + e.code + ":" + e.message)))',
+          awaitPromise: true,
+          returnByValue: true,
+        },
+      }));
+      const [raw] = await reply;
+      ws.close();
+      const value = JSON.parse(raw.toString()).result?.result?.value;
+      if (value && value.startsWith('{')) coords = JSON.parse(value);
+    }
+    if (!coords) await new Promise((resolve) => setTimeout(resolve, 150));
+  }
+
+  assert.ok(coords, 'page should obtain geolocation coordinates');
+  assert.equal(coords.lat, 35.68);
+  assert.equal(coords.lng, 139.76);
+  assert.equal(coords.acc, 100);
+});

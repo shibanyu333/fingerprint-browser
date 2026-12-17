@@ -391,6 +391,7 @@ function moreMenu(p, btn) {
         <button class="btn" data-x="copy-connect">复制连接命令</button></div>` : ''}
       <div style="display:flex;flex-direction:column;gap:8px">
         ${p.running ? '' : '<button class="btn" data-x="open-headless">无头模式打开（后台无窗口）</button><button class="btn" data-x="open-headed">有界面打开（显示窗口）</button>'}
+        <button class="btn" data-x="capture">网络抓包（查看请求 / 导出 HAR）</button>
         <button class="btn" data-x="clone">克隆环境（换新指纹）</button>
         <button class="btn" data-x="reseed">重新随机指纹（换一台"电脑"）</button>
         <button class="btn" data-x="force">强制打开（跳过代理检测）</button>
@@ -416,6 +417,8 @@ function moreMenu(p, btn) {
       if (openHeadless) openHeadless.onclick = () => act(() => api(`/profiles/${p.id}/launch`, { method: 'POST', body: { headless: true } }), `已无头启动「${p.name}」`);
       const openHeaded = root.querySelector('[data-x=open-headed]');
       if (openHeaded) openHeaded.onclick = () => act(() => api(`/profiles/${p.id}/launch`, { method: 'POST', body: { headless: false } }), `已打开「${p.name}」`);
+      const captureBtn = root.querySelector('[data-x=capture]');
+      if (captureBtn) captureBtn.onclick = () => { close(); openCapturePanel(p); };
       root.querySelector('[data-x=clone]').onclick = () => act(() => api(`/profiles/${p.id}/clone`, { method: 'POST', body: {} }), '已克隆');
       root.querySelector('[data-x=reseed]').onclick = () => act(() => api(`/profiles/${p.id}/reseed`, { method: 'POST', body: {} }), '指纹已重新生成');
       root.querySelector('[data-x=force]').onclick = () => act(() => api(`/profiles/${p.id}/launch`, { method: 'POST', body: { force: true } }), '已强制打开（注意可能在用真实 IP）');
@@ -462,6 +465,9 @@ async function quickCreateDirectProfile(btn) {
     if (locale?.accept) fp.acceptLang = locale.accept;
     if (info?.timezone) fp.timezone = info.timezone;
     else if (locale?.tz) fp.timezone = locale.tz;
+    if (Number.isFinite(Number(info?.latitude)) && Number.isFinite(Number(info?.longitude))) {
+      fp.geolocation = { latitude: Number(info.latitude), longitude: Number(info.longitude), accuracy: 100 };
+    }
 
     await api('/profiles', {
       method: 'POST',
@@ -510,8 +516,10 @@ function profileModal(p) {
     const info = res.info;
     const matchedLang = res.locale?.lang || draft.fingerprint.lang || '';
     const matchedTz = info.timezone || res.locale?.tz || draft.fingerprint.timezone || '';
+    const geo = Number.isFinite(Number(info.latitude)) && Number.isFinite(Number(info.longitude))
+      ? ` · 定位 ${Number(info.latitude).toFixed(2)},${Number(info.longitude).toFixed(2)}` : '';
     return `<span class="pill">${esc(info.ip)}</span>
-      <span class="sub"> ${esc(info.country || info.countryCode || '')} ${esc(info.city || '')} · ${esc(matchedTz)}${matchedLang ? ` · 语言 ${esc(matchedLang)}` : ''}${info.latency ? ` · ${info.latency}ms` : ''}</span>
+      <span class="sub"> ${esc(info.country || info.countryCode || '')} ${esc(info.city || '')} · ${esc(matchedTz)}${matchedLang ? ` · 语言 ${esc(matchedLang)}` : ''}${esc(geo)}${info.latency ? ` · ${info.latency}ms` : ''}</span>
       ${ipWarnings(info)}`;
   };
 
@@ -543,7 +551,7 @@ function profileModal(p) {
       const mode = (!px.mode || px.mode === 'none') ? 'direct' : px.mode;
       return `
         <div class="callout">
-          多店铺防关联建议<b>一个环境固定一个 IP</b>；若直接使用本机当前网络（含本机已开启的全局/系统代理），选择<b>直连模式</b>即可自动按当前出口 IP 匹配对应语言与时区指纹。
+          多店铺防关联建议<b>一个环境固定一个 IP</b>；若直接使用本机当前网络（含本机已开启的全局/系统代理），选择<b>直连模式</b>即可自动按当前出口 IP 匹配对应语言、时区与地理位置指纹。
         </div>
         <div class="field"><label>代理来源</label><select class="input" data-f="proxy.mode">
           <option value="direct" ${mode === 'direct' ? 'selected' : ''}>直连模式（使用本机当前 IP）</option>
@@ -552,11 +560,11 @@ function profileModal(p) {
           <option value="custom" ${mode === 'custom' ? 'selected' : ''}>单独填写</option>
         </select></div>
         ${mode === 'direct' ? `
-        <div class="hint" style="margin-bottom:10px">使用电脑当前网络出口（开着代理软件就走当前节点，没开就走本地宽带）。每次打开或检测环境时，自动按当前出口 IP 配置对应的语言、Accept-Language 和时区。</div>
+        <div class="hint" style="margin-bottom:10px">使用电脑当前网络出口（开着代理软件就走当前节点，没开就走本地宽带）。每次打开或检测环境时，自动按当前出口 IP 配置对应的语言、Accept-Language、时区和地理位置。</div>
         <button class="btn" data-x="test-direct">检测当前本机 IP 并匹配指纹</button>
         <div id="direct-test-result" style="margin-top:10px">${formatRoutePreview(routePreview)}</div>` : ''}
         ${mode === 'physical' ? `
-        <div class="hint" style="margin-bottom:10px">强制通过 Wi-Fi 或有线网卡直连（跳过本机系统代理）。VPN 禁止网卡直连时网页将无法连接。打开或检测时同样会按物理网卡出口 IP 自动对齐语言和时区。</div>
+        <div class="hint" style="margin-bottom:10px">强制通过 Wi-Fi 或有线网卡直连（跳过本机系统代理）。VPN 禁止网卡直连时网页将无法连接。打开或检测时同样会按物理网卡出口 IP 自动对齐语言、时区和地理位置。</div>
         <button class="btn" data-x="test-direct">检测物理网卡出口 IP 并匹配指纹</button>
         <div id="direct-test-result" style="margin-top:10px">${formatRoutePreview(routePreview)}</div>` : ''}
         ${mode === 'pool' ? `
@@ -617,8 +625,9 @@ function profileModal(p) {
         </div>
         <div class="field">
           <label class="check"><input type="checkbox" data-f="fingerprint.autoLocale" ${fp.autoLocale !== false ? 'checked' : ''}>
-            打开或检测时按当前出口 IP 自动配置语言和时区（推荐）</label>
-          <div class="hint">直连模式、物理网卡直连和代理模式均支持：自动识别当前出口 IP 所在国家与时区，同步设置浏览器语言、Accept-Language 和时区。</div>
+            打开或检测时按当前出口 IP 自动配置语言、时区和地理位置（推荐）</label>
+          <div class="hint">直连模式、物理网卡直连和代理模式均支持：自动识别当前出口 IP 所在国家、时区和城市坐标，同步设置浏览器语言、Accept-Language、时区与 Geolocation（Geolocation 坐标来自 IP 定位，精度约城市级，不会伪装成精确街道地址）。
+            ${fp.geolocation ? `<br>当前定位：<span class="mono">${Number(fp.geolocation.latitude).toFixed(4)}, ${Number(fp.geolocation.longitude).toFixed(4)}</span>（accuracy ${esc(fp.geolocation.accuracy || 100)}m）` : ''}</div>
         </div>
         <div class="row">
           <div class="field"><label>语言</label><input class="input" data-f="fingerprint.lang" value="${esc(fp.lang)}"></div>
@@ -706,6 +715,13 @@ function profileModal(p) {
           if (locale?.accept) draft.fingerprint.acceptLang = locale.accept;
           if (info.timezone) draft.fingerprint.timezone = info.timezone;
           else if (locale?.tz) draft.fingerprint.timezone = locale.tz;
+          if (Number.isFinite(Number(info.latitude)) && Number.isFinite(Number(info.longitude))) {
+            draft.fingerprint.geolocation = {
+              latitude: Number(info.latitude),
+              longitude: Number(info.longitude),
+              accuracy: 100,
+            };
+          }
         }
       };
 
@@ -789,7 +805,7 @@ function profileModal(p) {
 
       bind();
 
-      // 新建直连环境时在后台自动检测一次本机当前 IP，预先对齐语言与时区（不阻塞保存）
+      // 新建直连环境时在后台自动检测一次本机当前 IP，预先对齐语言、时区和位置（不阻塞保存）
       if (isNew && draft.proxy.mode === 'direct') {
         api('/ip/check', { method: 'POST', body: { mode: 'direct' } }).then((r) => {
           if (!root.isConnected || draft.proxy.mode !== 'direct') return;
@@ -829,11 +845,141 @@ function profileModal(p) {
   });
 }
 
+function openCapturePanel(p) {
+  let timer = null;
+  let currentCapture = '';
+  let active = false;
+  modal({
+    title: `网络抓包 · ${p.name}`,
+    body: `
+      <div class="callout" id="cap-status">正在读取抓包状态…</div>
+      <div style="display:flex;gap:8px;margin-bottom:10px;flex-wrap:wrap">
+        <button class="btn primary" data-x="cap-start">开始抓包</button>
+        <button class="btn" data-x="cap-stop">停止</button>
+        <button class="btn" data-x="cap-refresh">刷新</button>
+        <button class="btn" data-x="cap-har">导出 HAR</button>
+      </div>
+      <div id="cap-detail"></div>
+      <div class="table-wrap" id="cap-list" style="max-height:340px"><div class="sub">加载中…</div></div>
+      <div class="hint" style="margin-top:8px">抓包复用浏览器原生 CDP Network 域，不安装 CA 证书；覆盖当前已打开页面及之后新开的标签页。命令行可用 <code>capture-start / capture-list / capture-get / capture-wait / capture-har</code>。</div>`,
+    footer: '<button class="btn" data-close>关闭</button>',
+    onMount(root, close) {
+      const statusEl = $('#cap-status', root);
+      const listEl = $('#cap-list', root);
+      const detailEl = $('#cap-detail', root);
+      const startBtn = root.querySelector('[data-x=cap-start]');
+      const stopBtn = root.querySelector('[data-x=cap-stop]');
+
+      const updateButtons = () => {
+        startBtn.disabled = active;
+        stopBtn.disabled = !active;
+      };
+
+      const showDetail = async (requestId) => {
+        detailEl.innerHTML = '<span class="sub">读取请求详情…</span>';
+        try {
+          const r = await api(`/profiles/${p.id}/capture/requests/${encodeURIComponent(requestId)}${currentCapture ? `?capture=${encodeURIComponent(currentCapture)}` : ''}`);
+          const req = r.request;
+          const bodyText = req.responseBody
+            ? (req.responseBody.base64Encoded
+              ? `（二进制内容，base64，共 ${req.responseBody.size} 字节，${req.responseBody.truncated ? '已截断' : '未截断'}）\n${req.responseBody.text}`
+              : (`${req.responseBody.truncated ? '（已截断）' : ''}${req.responseBody.text}`))
+            : (req.bodyPending ? '（响应体读取中…）' : '（无响应体）');
+          detailEl.innerHTML = `<div class="callout">
+            <b>${esc(req.method)}</b> ${esc(req.url)} · ${esc(req.status ?? '—')} ${esc(req.statusText || '')} · ${esc(req.durationMs ?? '—')}ms
+            <div class="sub">${esc(req.resourceType || '')} · ${esc(req.state)} · 请求 ${req.id}（#${req.seq}）${req.failed ? ` · ${esc(req.errorText)}` : ''}</div>
+          </div>
+          <details open><summary>请求头</summary><pre class="mono" style="white-space:pre-wrap;max-height:160px;overflow:auto">${esc(JSON.stringify(req.requestHeaders || {}, null, 2))}</pre></details>
+          ${req.postData ? `<details><summary>请求体</summary><pre class="mono" style="white-space:pre-wrap;max-height:180px;overflow:auto">${esc(req.postData)}</pre></details>` : ''}
+          <details><summary>响应头</summary><pre class="mono" style="white-space:pre-wrap;max-height:160px;overflow:auto">${esc(JSON.stringify(req.responseHeaders || {}, null, 2))}</pre></details>
+          <details open><summary>响应体</summary><pre class="mono" style="white-space:pre-wrap;max-height:240px;overflow:auto">${esc(bodyText)}</pre></details>
+          ${req.wsFrames?.length ? `<details><summary>WebSocket 帧（${req.wsFrames.length}）</summary><pre class="mono" style="white-space:pre-wrap;max-height:200px;overflow:auto">${esc(JSON.stringify(req.wsFrames, null, 2))}</pre></details>` : ''}`;
+        } catch (err) {
+          detailEl.innerHTML = `<div class="sub" style="color:var(--red)">${esc(err.message)}</div>`;
+        }
+      };
+
+      const refresh = async () => {
+        if (!root.isConnected) { clearInterval(timer); return; }
+        try {
+          const st = await api(`/profiles/${p.id}/capture`);
+          active = !!st.active;
+          currentCapture = st.capture?.id || '';
+          updateButtons();
+          const c = st.capture;
+          statusEl.innerHTML = c
+            ? `<b>${active ? '抓包中' : '最近一次抓包'}</b> · ${esc(c.id)} · ${new Date(c.startedAt).toLocaleString('zh-CN')}${c.endedAt ? ` → ${new Date(c.endedAt).toLocaleTimeString('zh-CN')}` : ''}
+               <div class="sub">请求 ${c.counts?.requests || 0} · 完成 ${c.counts?.completed || 0} · 进行中 ${c.counts?.pending || 0} · 失败 ${c.counts?.failed || 0} · WebSocket ${c.counts?.webSockets || 0}${c.options?.captureBodies === false ? ' · 不保存响应体' : ''}</div>`
+            : '还没有抓包记录。环境需正在运行并有调试端口（开启自动化或使用默认屏幕/位置伪装即可），然后点击「开始抓包」。';
+          const data = await api(`/profiles/${p.id}/capture/requests?limit=100&order=desc${currentCapture ? `&capture=${encodeURIComponent(currentCapture)}` : ''}`);
+          if (!root.isConnected) return;
+          if (!data.requests.length) {
+            listEl.innerHTML = `<div class="sub" style="padding:8px">${active ? '等待请求…在环境里操作网页即可看到请求出现。' : '暂无请求记录。'}</div>`;
+            return;
+          }
+          listEl.innerHTML = `<table style="min-width:0"><thead><tr><th>#</th><th>方法</th><th>状态</th><th>地址</th><th>类型</th><th>耗时</th><th>大小</th></tr></thead><tbody>
+            ${data.requests.map((r) => `<tr data-req="${esc(r.id)}" style="cursor:pointer">
+              <td class="sub">${esc(r.seq)}</td>
+              <td><span class="pill">${esc(r.method || 'WS')}</span></td>
+              <td class="${r.failed ? 'sub' : ''}" style="${r.failed ? 'color:var(--red)' : ''}">${esc(r.status ?? (r.state === 'pending' ? '…' : '—'))}</td>
+              <td class="mono" style="max-width:320px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap" title="${esc(r.url)}">${esc(String(r.url || '').slice(0, 160))}</td>
+              <td class="sub">${esc(r.resourceType || '')}</td>
+              <td class="sub">${r.durationMs != null ? `${esc(r.durationMs)}ms` : '—'}</td>
+              <td class="sub">${fmtBytes(r.bodySize || r.encodedDataLength || 0)}</td>
+            </tr>`).join('')}
+          </tbody></table>`;
+        } catch (err) {
+          if (!root.isConnected) return;
+          statusEl.innerHTML = `<span style="color:var(--red)">${esc(err.message)}</span>`;
+          listEl.innerHTML = '';
+          updateButtons();
+        }
+      };
+
+      listEl.onclick = (e) => {
+        const tr = e.target.closest('tr[data-req]');
+        if (tr) showDetail(tr.dataset.req);
+      };
+      startBtn.onclick = async () => {
+        startBtn.disabled = true;
+        try {
+          await api(`/profiles/${p.id}/capture/start`, { method: 'POST', body: {} });
+          toast('已开始抓包');
+          await refresh();
+        } catch (err) { toast(err.message, 'err', 7000); startBtn.disabled = false; }
+      };
+      stopBtn.onclick = async () => {
+        stopBtn.disabled = true;
+        try {
+          await api(`/profiles/${p.id}/capture/stop`, { method: 'POST', body: {} });
+          toast('已停止抓包并保存记录');
+          await refresh();
+        } catch (err) { toast(err.message, 'err', 7000); stopBtn.disabled = false; }
+      };
+      root.querySelector('[data-x=cap-refresh]').onclick = () => refresh();
+      root.querySelector('[data-x=cap-har]').onclick = async () => {
+        try {
+          const data = await api(`/profiles/${p.id}/capture/har${currentCapture ? `?capture=${encodeURIComponent(currentCapture)}` : ''}`);
+          const blob = new Blob([JSON.stringify(data.har, null, 2)], { type: 'application/json' });
+          const url = URL.createObjectURL(blob);
+          const link = document.createElement('a');
+          link.href = url;
+          link.download = `capture-${currentCapture || 'latest'}.har`;
+          link.click();
+          setTimeout(() => URL.revokeObjectURL(url), 30000);
+        } catch (err) { toast(err.message, 'err', 7000); }
+      };
+      refresh();
+      timer = setInterval(refresh, 1500);
+    },
+  });
+}
+
 function batchCreateModal() {
   modal({
     title: '批量创建环境',
     body: `
-      <div class="callout">批量创建时<b>每个环境都会分配独立的随机指纹种子</b>，绝不会出现两个一模一样的浏览器。默认使用直连模式（按当前本机 IP 自动配置语言与时区），也可以创建后再分别绑定代理。</div>
+      <div class="callout">批量创建时<b>每个环境都会分配独立的随机指纹种子</b>，绝不会出现两个一模一样的浏览器。默认使用直连模式（按当前本机 IP 自动配置语言、时区与地理位置），也可以创建后再分别绑定代理。</div>
       <div class="row">
         <div class="field"><label>名称前缀</label><input class="input" id="bc-name" value="环境" placeholder="US-Amazon"></div>
         <div class="field" style="flex:0 0 120px"><label>数量</label><input class="input" id="bc-count" value="5" type="number" min="1" max="100"></div>

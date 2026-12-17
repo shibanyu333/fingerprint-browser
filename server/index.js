@@ -8,6 +8,10 @@ import { checkProxy, checkDirectIp } from './ipcheck.js';
 import { browserWsUrl } from './cdp-stealth.js';
 import { launchProfile, closeProfile, closeAll, isRunning, runtimeInfo, adoptOrphans, running } from './launcher.js';
 import { PhysicalRoute } from './physical-route.js';
+import {
+  startCapture, stopCapture, stopCaptureForProfile, captureStatus,
+  listCaptureRequests, getCaptureRequest, waitForCaptureRequest, exportHar, removeCaptureStorage,
+} from './capture.js';
 
 const db = load();
 const app = express();
@@ -239,6 +243,7 @@ app.delete('/api/profiles/:id', async (req, res, next) => {
   if (deleting.has(id)) return fail(res, '该环境正在删除', 409);
   deleting.add(id);
   try {
+    await stopCaptureForProfile(id);
     await closeProfile(id);
     const profiles = db.profiles.filter((p) => p.id !== id);
     let deletedProfiles = db.deletedProfiles;
@@ -248,6 +253,7 @@ app.delete('/api/profiles/:id', async (req, res, next) => {
         return fail(res, '另一条环境记录使用同名目录，请先备份并检查环境 ID', 409);
       }
       removeProfileDir(id);
+      removeCaptureStorage(id);
     } else {
       deletedProfiles = [{ profile, deletedAt: Date.now() }, ...deletedProfiles];
     }
@@ -308,6 +314,7 @@ app.post('/api/profiles/:id/launch', async (req, res) => {
 
 app.post('/api/profiles/:id/close', async (req, res) => {
   try {
+    await stopCaptureForProfile(req.params.id);
     ok(res, await closeProfile(req.params.id));
   } catch (err) {
     fail(res, err);
@@ -345,11 +352,15 @@ app.post('/api/batch/launch', async (req, res) => {
 app.post('/api/batch/close', async (req, res) => {
   const ids = req.body?.ids || [];
   if (!Array.isArray(ids)) return fail(res, '环境 ID 必须为数组');
-  await Promise.all([...new Set(ids)].map((id) => closeProfile(id).catch(() => {})));
+  await Promise.all([...new Set(ids)].map(async (id) => {
+    await stopCaptureForProfile(id);
+    await closeProfile(id).catch(() => {});
+  }));
   ok(res);
 });
 
 app.post('/api/batch/close-all', async (_req, res) => {
+  await Promise.all([...running.keys()].map((id) => stopCaptureForProfile(id)));
   ok(res, { closed: await closeAll() });
 });
 
@@ -403,6 +414,7 @@ app.post('/api/profiles/:id/check', async (req, res) => {
         lang: p.fingerprint.lang,
         acceptLang: p.fingerprint.acceptLang,
         timezone: p.fingerprint.timezone,
+        ...(p.fingerprint.geolocation ? { geolocation: p.fingerprint.geolocation } : {}),
       };
     }
     save();
@@ -623,6 +635,103 @@ app.post('/api/import', (req, res) => {
   ok(res, { added: entries.profiles.length });
 });
 
+// ---------------------------------------------------------------- 网络抓包
+// 抓包沿用浏览器原生 CDP Network 域，不装 CA 证书、不改 HTTPS 证书链。
+// 环境需在运行中并有调试端口（开启自动化、屏幕伪装或位置自动配置时会自动提供）。
+
+function captureProfile(req, res) {
+  const profile = db.profiles.find((x) => x.id === req.params.id);
+  if (!profile) {
+    fail(res, '环境不存在', 404);
+    return null;
+  }
+  if (!isProfileId(profile.id)) {
+    fail(res, '环境 ID 格式无效');
+    return null;
+  }
+  return profile;
+}
+
+app.post('/api/profiles/:id/capture/start', async (req, res) => {
+  const profile = captureProfile(req, res);
+  if (!profile) return;
+  if (!isRunning(profile.id)) return fail(res, '环境尚未运行，请先打开环境后再开始抓包', 409);
+  const port = runtimeInfo(profile.id)?.cdpPort;
+  try {
+    const result = await startCapture(profile.id, req.body || {}, port);
+    ok(res, result);
+  } catch (err) {
+    fail(res, err, err.status || 400);
+  }
+});
+
+app.post('/api/profiles/:id/capture/stop', async (req, res) => {
+  const profile = captureProfile(req, res);
+  if (!profile) return;
+  try {
+    ok(res, await stopCapture(profile.id, req.body?.captureId || ''));
+  } catch (err) {
+    fail(res, err, err.status || 400);
+  }
+});
+
+app.get('/api/profiles/:id/capture', (req, res) => {
+  const profile = captureProfile(req, res);
+  if (!profile) return;
+  try {
+    ok(res, captureStatus(profile.id, req.query.capture || req.query.captureId || ''));
+  } catch (err) {
+    fail(res, err);
+  }
+});
+
+app.get('/api/profiles/:id/capture/requests', (req, res) => {
+  const profile = captureProfile(req, res);
+  if (!profile) return;
+  try {
+    ok(res, listCaptureRequests(profile.id, req.query));
+  } catch (err) {
+    fail(res, err, err.status || 400);
+  }
+});
+
+app.get('/api/profiles/:id/capture/requests/:requestId', (req, res) => {
+  const profile = captureProfile(req, res);
+  if (!profile) return;
+  try {
+    ok(res, getCaptureRequest(profile.id, req.params.requestId, req.query.capture || req.query.captureId || ''));
+  } catch (err) {
+    fail(res, err, err.status || 404);
+  }
+});
+
+app.post('/api/profiles/:id/capture/wait', async (req, res) => {
+  const profile = captureProfile(req, res);
+  if (!profile) return;
+  try {
+    const body = req.body || {};
+    ok(res, await waitForCaptureRequest(profile.id, body, body.timeoutMs || 30000));
+  } catch (err) {
+    fail(res, err, err.status || 400);
+  }
+});
+
+app.get('/api/profiles/:id/capture/har', (req, res) => {
+  const profile = captureProfile(req, res);
+  if (!profile) return;
+  try {
+    const { capture, har } = exportHar(profile.id, {
+      captureId: req.query.capture || req.query.captureId || '',
+      includeBodies: req.query.bodies !== '0' && req.query.bodies !== 'false',
+      includeWebSockets: req.query.websockets !== '0' && req.query.websockets !== 'false',
+    });
+    ok(res, { capture, har });
+  } catch (err) {
+    fail(res, err, err.status || 400);
+  }
+});
+
+// ---------------------------------------------------------------- 自动化本地接口
 // ---------------------------------------------------------------- 自动化本地接口
 // 给 Playwright / Puppeteer 脚本用：拿到 CDP 地址直接接管浏览器。
 
@@ -736,6 +845,7 @@ const server = app.listen(PORT, '127.0.0.1', () => {
 async function shutdown() {
   ready = false;
   console.log('\n正在关闭所有环境…');
+  await Promise.all([...running.keys()].map((id) => stopCaptureForProfile(id)));
   // 中继一断浏览器就没网了，与其让它裸奔不如一起关掉
   await closeAll().catch(() => {});
   server.close(() => process.exit(0));

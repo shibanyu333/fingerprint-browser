@@ -7,8 +7,8 @@ import tls from 'node:tls';
 import { execFile } from 'node:child_process';
 import { connectThrough, normalizeUpstream } from './proxy-relay.js';
 
-const FIELDS = 'status,message,query,country,countryCode,regionName,city,timezone,isp,org,proxy,hosting,mobile';
-const SECOND_FIELDS = 'ip,success,message,country,country_code,region,city,timezone,connection';
+const FIELDS = 'status,message,query,country,countryCode,regionName,city,lat,lon,timezone,isp,org,proxy,hosting,mobile';
+const SECOND_FIELDS = 'ip,success,message,country,country_code,region,city,latitude,longitude,timezone,connection';
 
 export async function checkProxy(proxyConfig, timeoutMs = 20000) {
   const up = normalizeUpstream(proxyConfig);
@@ -55,6 +55,8 @@ async function probeRoute(up, timeoutMs = 20000) {
       countryCode: second.country_code,
       region: second.region || '',
       city: second.city || '',
+      latitude: Number.isFinite(Number(second.latitude)) ? Number(second.latitude) : null,
+      longitude: Number.isFinite(Number(second.longitude)) ? Number(second.longitude) : null,
       timezone: second.timezone?.id || '',
       isp: second.connection?.isp || second.connection?.org || '',
       flaggedProxy: false,
@@ -85,6 +87,8 @@ async function probeRoute(up, timeoutMs = 20000) {
     countryCode: result.countryCode,
     region: result.regionName,
     city: result.city,
+    latitude: Number.isFinite(Number(result.lat)) ? Number(result.lat) : null,
+    longitude: Number.isFinite(Number(result.lon)) ? Number(result.lon) : null,
     timezone: result.timezone,
     isp: result.isp || result.org || '',
     // ip-api 自己的风险标记：数据中心 IP 在电商平台上更容易被盯上

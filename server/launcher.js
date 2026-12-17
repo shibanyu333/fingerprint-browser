@@ -256,7 +256,7 @@ export function isRunning(id) {
 /**
  * 打开一个环境。
  * - 配置了上游代理时：先检测代理，不通则拒绝启动（除非显式 force），避免误用真实 IP 登店铺；
- * - 直连模式 / 物理网卡直连时：按实际走的本机出口检测当前 IP，自动对齐语言、Accept-Language 和时区指纹。
+ * - 直连模式 / 物理网卡直连时：按实际走的本机出口检测当前 IP，自动对齐语言、Accept-Language、时区和 Geolocation 指纹。
  */
 export async function launchProfile(profile, opts = {}) {
   if (closing.has(profile.id)) throw new Error('该环境正在关闭');
@@ -316,10 +316,11 @@ async function startProfile(profile, opts) {
       fp = applyIpLocale(fp, ipInfo);
     }
 
-    // 屏幕分辨率伪装要靠 CDP，所以开着它就必须有调试端口。
+    // 屏幕分辨率伪装和 Geolocation 覆盖都要靠 CDP，所以开着它们就必须有调试端口。
     const needScreenPatch = engine.kind === 'fingerprint' && fp.spoofScreen !== false && fp.screen?.w;
-    cdpPort = profile.automation || engine.kind === 'system' || needScreenPatch ? await freePort() : 0;
-    needCdpPatch = Boolean(cdpPort && (engine.kind === 'system' || needScreenPatch));
+    const needGeoPatch = Boolean(fp.geolocation);
+    cdpPort = profile.automation || engine.kind === 'system' || needScreenPatch || needGeoPatch ? await freePort() : 0;
+    needCdpPatch = Boolean(cdpPort && (engine.kind === 'system' || needScreenPatch || needGeoPatch));
     deferStartUrl = Boolean(needCdpPatch && profile.startUrl && profile.startUrl !== 'about:blank');
 
     const grid = { ...db.settings.windowGrid };
@@ -384,7 +385,7 @@ async function startProfile(profile, opts) {
     startedAt: Date.now(),
     ipInfo,
     detachStealth: null,
-    settingsWarning: ipCheckFailed && fp.autoLocale !== false ? '未能检测出口 IP，沿用现有语言与时区' : '',
+    settingsWarning: ipCheckFailed && fp.autoLocale !== false ? '未能检测出口 IP，沿用现有语言、时区和位置' : '',
   };
   running.set(profile.id, state);
 
@@ -425,9 +426,15 @@ async function startProfile(profile, opts) {
         lang: fp.lang,
         acceptLang: fp.acceptLang,
         timezone: fp.timezone,
+        ...(fp.geolocation ? { geolocation: fp.geolocation } : {}),
       };
     }
-    stored.appliedFingerprint = { lang: fp.lang, acceptLang: fp.acceptLang, timezone: fp.timezone };
+    stored.appliedFingerprint = {
+      lang: fp.lang,
+      acceptLang: fp.acceptLang,
+      timezone: fp.timezone,
+      ...(fp.geolocation ? { geolocation: fp.geolocation } : {}),
+    };
     try {
       save();
     } catch (err) {
@@ -442,7 +449,12 @@ async function startProfile(profile, opts) {
     engine: engine.name,
     headless,
     ipInfo,
-    fingerprint: { lang: fp.lang, acceptLang: fp.acceptLang, timezone: fp.timezone },
+    fingerprint: {
+      lang: fp.lang,
+      acceptLang: fp.acceptLang,
+      timezone: fp.timezone,
+      ...(fp.geolocation ? { geolocation: fp.geolocation } : {}),
+    },
   };
 }
 
@@ -507,12 +519,13 @@ export function adoptOrphans() {
         if (!dirMatch) continue;
         const profileId = dirMatch[1];
         if (running.has(profileId)) continue;
+        const portMatch = cmd.match(/--remote-debugging-port=(\d+)/);
         running.set(profileId, {
           pid: Number(pid),
           proc: null,
           relay: null,
           relayPort: 0,
-          cdpPort: 0,
+          cdpPort: portMatch ? Number(portMatch[1]) : 0,
           engineId: '',
           engineName: '（重启前已打开）',
           startedAt: 0,

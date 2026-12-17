@@ -13,6 +13,16 @@
 import WebSocket from 'ws';
 import http from 'node:http';
 
+const normalizeGeo = (geo) => {
+  if (!geo || typeof geo !== 'object') return null;
+  const latitude = Number(geo.latitude ?? geo.lat);
+  const longitude = Number(geo.longitude ?? geo.lon ?? geo.lng);
+  if (!Number.isFinite(latitude) || !Number.isFinite(longitude)) return null;
+  if (latitude < -90 || latitude > 90 || longitude < -180 || longitude > 180) return null;
+  const accuracy = Number(geo.accuracy);
+  return { latitude, longitude, accuracy: Number.isFinite(accuracy) && accuracy > 0 ? accuracy : 100 };
+};
+
 const cleanLangList = (acceptLang, fallbackLang = 'en-US') => {
   const list = String(acceptLang || fallbackLang)
     .split(',')
@@ -149,6 +159,12 @@ export async function attachPatches(port, fp, uaString, mode = 'screen', initial
     ws.once('error', reject);
   });
 
+  const geo = normalizeGeo(fp.geolocation);
+  if (geo) {
+    // 位置自动对齐：允许 geolocation 权限，避免页面弹权限框拿不到伪造坐标。
+    send('Browser.grantPermissions', { permissions: ['geolocation'] });
+  }
+
   let readyAckId = 0;
   let initialNavigated = false;
   let markReady;
@@ -191,6 +207,14 @@ export async function attachPatches(port, fp, uaString, mode = 'screen', initial
         screenHeight: fp.screen.h,
         positionX: 0,
         positionY: 0,
+      }, sid);
+    }
+
+    if (geo) {
+      send('Emulation.setGeolocationOverride', {
+        latitude: geo.latitude,
+        longitude: geo.longitude,
+        accuracy: geo.accuracy,
       }, sid);
     }
 
