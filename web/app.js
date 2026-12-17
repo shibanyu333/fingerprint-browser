@@ -94,10 +94,10 @@ function render() {
   renderSidebar();
   const views = { profiles: renderProfiles, proxies: renderProxies, engines: renderEngines, settings: renderSettings };
   (views[state.view] || renderProfiles)();
-  const fpEngine = state.engines.find((e) => e.kind === 'fingerprint' && e.installed);
+  const fpEngine = state.engines.find((e) => e.kind === 'system' && e.installed) || state.engines.find(e => e.installed);
   $('#foot-status').innerHTML = fpEngine
     ? `内核：${esc(fpEngine.name)}`
-    : '<span style="color:var(--amber)">未安装指纹内核</span>';
+    : '<span style="color:var(--amber)">未安装浏览器内核</span>';
 }
 
 function renderSidebar() {
@@ -150,7 +150,7 @@ function renderProfiles() {
     <button class="btn primary" id="btn-new">新建环境</button>`;
 
   $('#content').innerHTML = `
-    ${state.options.backgroundAgents ? '' : '<div class="callout">当前连接由旧版管理端维持。现有环境可继续使用；待环境全部关闭后，退出并重开管理窗口，即可使用无头模式和 AI 后台启动。</div>'}
+    ${state.options.nativeDevice ? '' : '<div class="callout">旧版管理端仍在运行。现有环境可继续使用。待环境全部关闭后，退出并重开管理窗口，即可使用 Go 版的本机模式、图标开关和轻量抓包。</div>'}
     <div class="searchbar">
       <input class="input" id="search" aria-label="搜索环境" placeholder="搜索环境名 / 店铺 / 账号 / IP…" value="${esc(state.search)}">
       ${sel.size ? `<select class="input" id="move-group" style="max-width:180px">
@@ -203,8 +203,8 @@ function rowHtml(p) {
       ${ipHtml}
     </td>
     <td>
-      <span class="pill">${esc(platLabel)} · ${esc(fp.brand)}</span>${p.headless ? ' <span class="pill">无头</span>' : ''}
-      <div class="sub">${esc(fp.timezone)} · ${esc(fp.lang)} · 种子 ${esc(fp.seed)}</div>
+      <span class="pill">${p.deviceMode === 'native' ? '本机设备' : esc(platLabel) + ' · ' + esc(fp.brand)}</span>${p.headless ? ' <span class="pill">无头</span>' : ''}
+      <div class="sub">${p.deviceMode === 'native' ? '跟随系统与浏览器' : esc(fp.timezone) + ' · ' + esc(fp.lang) + ' · 种子 ' + esc(fp.seed)}${p.dockIcon ? ' · 独立图标' : ''}</div>
     </td>
     <td>
       ${p.running
@@ -393,8 +393,8 @@ function moreMenu(p, btn) {
         ${p.running ? '' : '<button class="btn" data-x="open-headless">无头模式打开（后台无窗口）</button><button class="btn" data-x="open-headed">有界面打开（显示窗口）</button>'}
         <button class="btn" data-x="cookies">导出 Cookie（JSON / Netscape）</button>
         <button class="btn" data-x="capture">网络抓包（查看请求 / 导出 HAR）</button>
-        <button class="btn" data-x="clone">克隆环境（换新指纹）</button>
-        <button class="btn" data-x="reseed">重新随机指纹（换一台"电脑"）</button>
+        <button class="btn" data-x="clone">克隆环境（独立数据目录）</button>
+        ${p.deviceMode === 'native' ? '' : '<button class="btn" data-x="reseed">重新随机指纹</button>'}
         <button class="btn" data-x="force">强制打开（跳过代理检测）</button>
         <button class="btn" data-x="del">移入回收站</button>
         <button class="btn danger" data-x="purge">删除环境并清空 Cookie 数据</button>
@@ -423,7 +423,7 @@ function moreMenu(p, btn) {
       const cookieBtn = root.querySelector('[data-x=cookies]');
       if (cookieBtn) cookieBtn.onclick = () => { close(); openCookiesModal(p); };
       root.querySelector('[data-x=clone]').onclick = () => act(() => api(`/profiles/${p.id}/clone`, { method: 'POST', body: {} }), '已克隆');
-      root.querySelector('[data-x=reseed]').onclick = () => act(() => api(`/profiles/${p.id}/reseed`, { method: 'POST', body: {} }), '指纹已重新生成');
+      if (root.querySelector('[data-x=reseed]')) root.querySelector('[data-x=reseed]').onclick = () => act(() => api(`/profiles/${p.id}/reseed`, { method: 'POST', body: {} }), '指纹已重新生成');
       root.querySelector('[data-x=force]').onclick = () => act(() => api(`/profiles/${p.id}/launch`, { method: 'POST', body: { force: true } }), '已强制打开（注意可能在用真实 IP）');
       root.querySelector('[data-x=del]').onclick = () => {
         if (!confirm(`将「${p.name}」移入回收站？可在「设置与备份」恢复环境及其原数据目录。`)) return;
@@ -443,19 +443,11 @@ async function quickCreateDirectProfile(btn) {
   const prevText = btn ? btn.textContent : '';
   if (btn) {
     btn.disabled = true;
-    btn.textContent = '检测本机 IP…';
+    btn.textContent = '创建中…';
   }
   try {
-    let info = null;
-    let locale = null;
-    try {
-      const r = await api('/ip/check', { method: 'POST', body: { mode: 'direct' } });
-      info = r.info;
-      locale = r.locale;
-    } catch {
-      /* 离线时仍可创建直连环境，打开时会再尝试匹配 */
-    }
-    const prefix = info?.countryCode ? `直连-${info.countryCode}` : '直连环境';
+    if (!state.options.nativeDevice) throw new Error('请在环境关闭后重启管理端，启用新版功能');
+    const prefix = '直连环境';
     const existing = new Set(state.profiles.map((x) => x.name));
     let seq = 1;
     let name = `${prefix}-${String(seq).padStart(2, '0')}`;
@@ -463,30 +455,12 @@ async function quickCreateDirectProfile(btn) {
       seq += 1;
       name = `${prefix}-${String(seq).padStart(2, '0')}`;
     }
-    const fp = { autoLocale: true };
-    if (locale?.lang) fp.lang = locale.lang;
-    if (locale?.accept) fp.acceptLang = locale.accept;
-    if (info?.timezone) fp.timezone = info.timezone;
-    else if (locale?.tz) fp.timezone = locale.tz;
-    if (Number.isFinite(Number(info?.latitude)) && Number.isFinite(Number(info?.longitude))) {
-      fp.geolocation = { latitude: Number(info.latitude), longitude: Number(info.longitude), accuracy: 100 };
-    }
-
     await api('/profiles', {
       method: 'POST',
-      body: {
-        name,
-        group: state.group === 'all' ? 'default' : state.group,
-        proxy: { mode: 'direct' },
-        fingerprint: fp,
-        lastIpInfo: info,
-      },
+      body: { name, group: state.group === 'all' ? 'default' : state.group,
+        proxy: { mode: 'direct' }, deviceMode: 'native' },
     });
-    if (info) {
-      toast(`已创建直连环境「${name}」· ${info.ip} · ${fp.lang || 'en-US'} · ${fp.timezone || ''}`);
-    } else {
-      toast(`已创建直连环境「${name}」（当前未能检测出口 IP，打开时会自动重新匹配）`);
-    }
+    toast('已创建本机直连环境「' + name + '」');
     refresh();
   } catch (err) {
     toast(err.message, 'err', 7000);
@@ -504,6 +478,7 @@ function profileModal(p) {
   const draft = p ? structuredClone(p) : {
     name: '', group: state.group === 'all' ? 'default' : state.group,
     shop: '', account: '', notes: '', startUrl: '', engineId: '', automation: false, headless: false,
+    deviceMode: opt.nativeDevice ? 'native' : 'custom', dockIcon: false,
     proxy: { mode: 'direct', type: 'socks5', host: '', port: '', username: '', password: '' },
     fingerprint: { platform: 'windows', brand: 'Chrome', lang: 'en-US', acceptLang: 'en-US,en', timezone: 'America/New_York', autoLocale: true, webrtc: 'disabled', seed: 0 },
     window: {},
@@ -554,7 +529,7 @@ function profileModal(p) {
       const mode = (!px.mode || px.mode === 'none') ? 'direct' : px.mode;
       return `
         <div class="callout">
-          多店铺防关联建议<b>一个环境固定一个 IP</b>；若直接使用本机当前网络（含本机已开启的全局/系统代理），选择<b>直连模式</b>即可自动按当前出口 IP 匹配对应语言、时区与地理位置指纹。
+          ${draft.deviceMode === 'native' ? '本机模式保留系统语言、时区和浏览器默认设置。检测网络只显示结果。' : '开启自动匹配后，环境可按出口 IP 设置语言、时区和位置。'}
         </div>
         <div class="field"><label>代理来源</label><select class="input" data-f="proxy.mode">
           <option value="direct" ${mode === 'direct' ? 'selected' : ''}>直连模式（使用本机当前 IP）</option>
@@ -563,11 +538,11 @@ function profileModal(p) {
           <option value="custom" ${mode === 'custom' ? 'selected' : ''}>单独填写</option>
         </select></div>
         ${mode === 'direct' ? `
-        <div class="hint" style="margin-bottom:10px">使用电脑当前网络出口（开着代理软件就走当前节点，没开就走本地宽带）。每次打开或检测环境时，自动按当前出口 IP 配置对应的语言、Accept-Language、时区和地理位置。</div>
-        <button class="btn" data-x="test-direct">检测当前本机 IP 并匹配指纹</button>
+        <div class="hint" style="margin-bottom:10px">使用电脑当前网络出口（开着代理软件就走当前节点，没开就走本地宽带）。</div>
+        <button class="btn" data-x="test-direct">检测当前本机 IP</button>
         <div id="direct-test-result" style="margin-top:10px">${formatRoutePreview(routePreview)}</div>` : ''}
         ${mode === 'physical' ? `
-        <div class="hint" style="margin-bottom:10px">强制通过 Wi-Fi 或有线网卡直连（跳过本机系统代理）。VPN 禁止网卡直连时网页将无法连接。打开或检测时同样会按物理网卡出口 IP 自动对齐语言、时区和地理位置。</div>
+        <div class="hint" style="margin-bottom:10px">强制通过 Wi-Fi 或有线网卡直连（跳过本机系统代理）。VPN 禁止网卡直连时网页将无法连接。</div>
         <button class="btn" data-x="test-direct">检测物理网卡出口 IP 并匹配指纹</button>
         <div id="direct-test-result" style="margin-top:10px">${formatRoutePreview(routePreview)}</div>` : ''}
         ${mode === 'pool' ? `
@@ -592,13 +567,19 @@ function profileModal(p) {
     }
 
     if (tab === 'fp') {
+      const mode = opt.nativeDevice ? `<div class="field"><label>设备参数</label>
+        <select class="input" data-f="deviceMode">
+          <option value="native" ${draft.deviceMode === 'native' ? 'selected' : ''}>使用本机设备（轻量）</option>
+          <option value="custom" ${draft.deviceMode !== 'native' ? 'selected' : ''}>自定义配置</option>
+        </select></div>` : '';
+      if (draft.deviceMode === 'native') return mode + `<div class="callout">使用已安装的系统浏览器，保留真实的硬件、屏幕、语言和时区设置。每个环境有独立的浏览器数据目录，同一台电脑上的环境可能具有相同的设备特征。</div>`;
       const fp = draft.fingerprint;
       const plat = opt.platforms.find((x) => x.key === fp.platform) || opt.platforms[0];
       const brand = opt.brands.find((x) => x.key === fp.brand) || opt.brands[0];
       const tzList = fp.timezone && !opt.timezones.includes(fp.timezone)
         ? [fp.timezone, ...opt.timezones]
         : opt.timezones;
-      return `
+      return mode + `
         <div class="callout">
           指纹由<b>种子</b>决定：同一个种子 = 同一台"虚拟电脑"，canvas / WebGL / 音频 / 字体噪声每次都一样。<br>
           不同环境务必用不同种子 —— 这正是平台用来判定"同一个人"的依据。
@@ -661,15 +642,19 @@ function profileModal(p) {
     }
 
     const fp = draft.fingerprint;
-    const engines = state.engines.filter((e) => e.installed);
+    const native = draft.deviceMode === 'native';
+    const engines = state.engines.filter((e) => e.installed && (!native || e.kind === 'system'));
     return `
       <div class="field"><label>使用的浏览器内核</label><select class="input" data-f="engineId">
-        <option value="">跟随默认（优先指纹内核）</option>
+        <option value="">${native ? '自动选择系统浏览器' : '跟随默认（优先指纹内核）'}</option>
         ${draft.engineId && !engines.some((e) => e.id === draft.engineId) ? `<option value="${esc(draft.engineId)}" selected>${esc(draft.engineId)}（当前不可用）</option>` : ''}
-        ${engines.map((e) => `<option value="${esc(e.id)}" ${draft.engineId === e.id ? 'selected' : ''}>${esc(e.name)}${e.kind === 'system' ? '（弱指纹）' : ''}</option>`).join('')}
+        ${engines.map((e) => `<option value="${esc(e.id)}" ${draft.engineId === e.id ? 'selected' : ''}>${esc(e.name)}</option>`).join('')}
       </select><div class="hint">不同内核支持的设置有差异。指定内核后，打开环境前会检查它是否可用。</div></div>
+      ${opt.nativeDevice ? `<div class="field"><label class="check"><input type="checkbox" data-f="dockIcon" ${draft.dockIcon === true ? 'checked' : ''}>
+        为这个环境创建独立 Dock 图标</label>
+        <div class="hint">下次有界面打开时生效。默认直接使用浏览器，不为环境复制应用。无头模式始终不创建图标。</div></div>` : ''}
       <div class="field"><label class="check"><input type="checkbox" data-f="automation" ${draft.automation ? 'checked' : ''}>
-        开启自动化端口（Playwright / Puppeteer 可接管）</label></div>
+        开启自动化端口（AI 调用、抓包和浏览器调试，重开环境生效）</label></div>
       <div class="field"><label class="check"><input type="checkbox" data-f="headless" ${draft.headless ? 'checked' : ''}>
         默认以无头模式启动（后台运行，不显示窗口和 Dock 图标）</label>
         <div class="hint">适合自动化脚本或 AI 后台操作；需要人工查看或登录时，可在列表或「⋯」菜单临时选择「有界面」打开。</div></div>
@@ -677,14 +662,14 @@ function profileModal(p) {
         <div class="field"><label>窗口宽</label><input class="input" data-f="window.width" value="${esc(draft.window?.width || '')}" placeholder="跟随全局设置"></div>
         <div class="field"><label>窗口高</label><input class="input" data-f="window.height" value="${esc(draft.window?.height || '')}" placeholder="跟随全局设置"></div>
       </div>
-      <div class="field"><label>关闭部分指纹伪装（排查网站显示异常时用）</label>
+      ${native ? '' : `<div class="field"><label>关闭部分指纹伪装（排查网站显示异常时用）</label>
         <div style="display:flex;gap:14px;flex-wrap:wrap;margin-top:6px">
           ${['font', 'audio', 'canvas', 'clientrects', 'gpu'].map((k) => `
             <label class="check"><input type="checkbox" data-spoof="${k}" ${fp.disableSpoofing?.includes(k) ? 'checked' : ''}>${k}</label>`).join('')}
         </div>
         <div class="hint">比如某些网站画布渲染错乱，可以临时关掉 canvas 伪装。关得越多越容易被关联。</div>
       </div>
-      <div class="field"><label>自定义启动参数</label><input class="input" data-f="fingerprint.customArgs" value="${esc(fp.customArgs || '')}" placeholder="--disable-features=xxx --mute-audio"></div>`;
+      <div class="field"><label>自定义启动参数</label><input class="input" data-f="fingerprint.customArgs" value="${esc(fp.customArgs || '')}" placeholder="--disable-features=xxx --mute-audio"></div>`}`;
   };
 
   modal({
@@ -713,7 +698,7 @@ function profileModal(p) {
         if (!info) return;
         routePreview = { info, locale };
         draft.lastIpInfo = info;
-        if (forceApply || (!manualLocaleTouched && draft.fingerprint.autoLocale !== false)) {
+        if (draft.deviceMode !== 'native' && (forceApply || (!manualLocaleTouched && draft.fingerprint.autoLocale !== false))) {
           if (locale?.lang) draft.fingerprint.lang = locale.lang;
           if (locale?.accept) draft.fingerprint.acceptLang = locale.accept;
           if (info.timezone) draft.fingerprint.timezone = info.timezone;
@@ -742,7 +727,11 @@ function profileModal(p) {
               manualLocaleTouched = true;
             }
             // 切换代理模式 / 系统 / 品牌时，下面的选项要跟着变
-            if (['proxy.mode', 'fingerprint.platform', 'fingerprint.brand'].includes(path)) {
+            if (['deviceMode', 'proxy.mode', 'fingerprint.platform', 'fingerprint.brand'].includes(path)) {
+              if (path === 'deviceMode' && draft.deviceMode === 'native' && draft.engineId?.startsWith('fp-')) draft.engineId = '';
+              if (path === 'deviceMode' && draft.deviceMode === 'custom' && !draft.fingerprint.platform) {
+                draft.fingerprint = { platform: 'macos', brand: 'Chrome', lang: navigator.language, timezone: Intl.DateTimeFormat().resolvedOptions().timeZone, acceptLang: navigator.languages.join(','), autoLocale: false };
+              }
               if (path === 'proxy.mode') routePreview = null;
               if (path === 'fingerprint.platform') draft.fingerprint.platformVersion = '';
               if (path === 'fingerprint.brand') draft.fingerprint.brandVersion = '';
@@ -809,7 +798,7 @@ function profileModal(p) {
       bind();
 
       // 新建直连环境时在后台自动检测一次本机当前 IP，预先对齐语言、时区和位置（不阻塞保存）
-      if (isNew && draft.proxy.mode === 'direct') {
+      if (isNew && draft.deviceMode !== 'native' && draft.proxy.mode === 'direct') {
         api('/ip/check', { method: 'POST', body: { mode: 'direct' } }).then((r) => {
           if (!root.isConnected || draft.proxy.mode !== 'direct') return;
           applyDetectedLocale(r.info, r.locale, false);
@@ -951,6 +940,7 @@ function openCapturePanel(p) {
         <button class="btn" data-x="cap-refresh">刷新</button>
         <button class="btn" data-x="cap-har">导出 HAR</button>
       </div>
+      <label class="check"><input id="cap-light" type="checkbox" ${state.options.nativeDevice ? 'checked' : 'disabled'}>轻量抓包（保留网址路径、状态和耗时，省略查询参数、头、正文和消息帧）</label>
       <div id="cap-detail"></div>
       <div class="table-wrap" id="cap-list" style="max-height:340px"><div class="sub">加载中…</div></div>
       <div class="hint" style="margin-top:8px">抓包复用浏览器原生 CDP Network 域，不安装 CA 证书；覆盖当前已打开页面及之后新开的标签页。命令行可用 <code>capture-start / capture-list / capture-get / capture-wait / capture-har</code>。</div>`,
@@ -964,6 +954,7 @@ function openCapturePanel(p) {
 
       const updateButtons = () => {
         startBtn.disabled = active;
+        $('#cap-light', root).disabled = active || !state.options.nativeDevice;
         stopBtn.disabled = !active;
       };
 
@@ -1000,9 +991,9 @@ function openCapturePanel(p) {
           updateButtons();
           const c = st.capture;
           statusEl.innerHTML = c
-            ? `<b>${active ? '抓包中' : '最近一次抓包'}</b> · ${esc(c.id)} · ${new Date(c.startedAt).toLocaleString('zh-CN')}${c.endedAt ? ` → ${new Date(c.endedAt).toLocaleTimeString('zh-CN')}` : ''}
+            ? `<b>${active ? '抓包中' : '最近一次抓包'} · ${c.options?.metadataOnly ? '轻量' : '完整'}</b> · ${esc(c.id)} · ${new Date(c.startedAt).toLocaleString('zh-CN')}${c.endedAt ? ` → ${new Date(c.endedAt).toLocaleTimeString('zh-CN')}` : ''}
                <div class="sub">请求 ${c.counts?.requests || 0} · 完成 ${c.counts?.completed || 0} · 进行中 ${c.counts?.pending || 0} · 失败 ${c.counts?.failed || 0} · WebSocket ${c.counts?.webSockets || 0}${c.options?.captureBodies === false ? ' · 不保存响应体' : ''}</div>`
-            : '还没有抓包记录。环境需正在运行并有调试端口（开启自动化或使用默认屏幕/位置伪装即可），然后点击「开始抓包」。';
+            : '还没有抓包记录。请先在「高级」开启自动化端口，重新打开环境后点击「开始抓包」。';
           const data = await api(`/profiles/${p.id}/capture/requests?limit=100&order=desc${currentCapture ? `&capture=${encodeURIComponent(currentCapture)}` : ''}`);
           if (!root.isConnected) return;
           if (!data.requests.length) {
@@ -1035,7 +1026,8 @@ function openCapturePanel(p) {
       startBtn.onclick = async () => {
         startBtn.disabled = true;
         try {
-          await api(`/profiles/${p.id}/capture/start`, { method: 'POST', body: {} });
+          if ($('#cap-light', root).checked && !state.options.nativeDevice) throw new Error('旧版管理端不支持轻量抓包，请在环境关闭后重启管理端');
+          await api(`/profiles/${p.id}/capture/start`, { method: 'POST', body: { metadataOnly: $('#cap-light', root).checked } });
           toast('已开始抓包');
           await refresh();
         } catch (err) { toast(err.message, 'err', 7000); startBtn.disabled = false; }
@@ -1080,14 +1072,15 @@ function batchCreateModal() {
         <div class="field"><label>分组</label><select class="input" id="bc-group">
           ${state.groups.map((g) => `<option value="${esc(g.id)}" ${state.group === g.id ? 'selected' : ''}>${esc(g.name)}</option>`).join('')}
         </select></div>
-        <div class="field"><label>模拟系统</label><select class="input" id="bc-plat">
-          <option value="">随机（推荐）</option>
+        <div class="field"><label>设备参数</label><select class="input" id="bc-plat">
+          ${state.options.nativeDevice ? '<option value="native">本机设备（轻量）</option>' : ''}
+          <option value="">随机</option>
           <option value="windows">Windows</option>
           <option value="macos">macOS</option>
         </select></div>
       </div>
       <div class="field"><label>网络模式</label><select class="input" id="bc-mode">
-        <option value="direct">直连模式（使用本机当前 IP 自动配指纹）</option>
+        <option value="direct">直连模式（使用本机当前 IP）</option>
         ${state.options.physicalRoute ? '<option value="physical">绕过本机代理（物理网卡直连）</option>' : ''}
       </select></div>
       <div class="field"><label class="check"><input type="checkbox" id="bc-headless">默认以无头模式启动（后台无窗口）</label></div>`,
@@ -1100,6 +1093,7 @@ function batchCreateModal() {
           group: $('#bc-group', root).value,
           headless: $('#bc-headless', root).checked,
           proxy: { mode: $('#bc-mode', root)?.value || 'direct' },
+          deviceMode: $('#bc-plat', root).value === 'native' ? 'native' : 'custom',
           fingerprint: { platform: $('#bc-plat', root).value || undefined },
         };
         try {

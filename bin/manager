@@ -1,0 +1,9 @@
+#!/bin/bash
+set -eu
+cd "$(dirname "$0")/.."
+export PATH="$PATH:/opt/homebrew/bin:/usr/local/go/bin:/usr/local/bin"
+mkdir -p .build
+if [ ! -x .build/manager ] || [ go.mod -nt .build/manager ] || [ -n "$(find server/manager -name '*.go' -newer .build/manager -print -quit)" ]; then
+  go build -trimpath -o .build/manager ./server/manager
+fi
+exec .build/manager

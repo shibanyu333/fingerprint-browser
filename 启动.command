@@ -22,4 +22,4 @@ fi
    sleep 1
  done) &
 
-node server/index.js
+exec bin/manager

@@ -3,7 +3,7 @@ import { dockBrowser } from './dock-browser.js';
 import path from 'node:path';
 import fs from 'node:fs';
 import { spawn, execFile, execFileSync } from 'node:child_process';
-import { profileDir, PROFILE_DIR, load, save } from './store.js';
+import { profileDir, PROFILE_DIR } from './store.js';
 import { Relay, normalizeUpstream } from './proxy-relay.js';
 import { resolveEngine } from './engines.js';
 import { uaPreview, applyIpLocale } from './fingerprint.js';
@@ -123,6 +123,11 @@ export function buildArgs(profile, engine, ctx) {
   } else if (ctx.relayPort) args.push(`--proxy-server=http://127.0.0.1:${ctx.relayPort}`);
   if (ctx.cdpPort) args.push(`--remote-debugging-port=${ctx.cdpPort}`);
 
+  if (profile.deviceMode === 'native') {
+    if (ctx.physicalRoute) args.push('--force-webrtc-ip-handling-policy=disable_non_proxied_udp');
+    if (profile.startUrl) args.push('--', profile.startUrl);
+    return args;
+  }
   if (engine.kind === 'fingerprint') {
     // 源码级指纹改造：种子决定 canvas / webgl / 音频 / 字体 / clientRects 噪声
     args.push(`--fingerprint=${fp.seed}`);
@@ -273,8 +278,10 @@ export async function launchProfile(profile, opts = {}) {
 }
 
 async function startProfile(profile, opts) {
-  const db = load();
-  const engine = resolveEngine(opts.engineId || profile.engineId || db.settings.defaultEngine);
+  const native = profile.deviceMode === 'native';
+  const db = { settings: opts.settings };
+  const engine = resolveEngine(opts.engineId || profile.engineId || (native ? 'system-chrome' : db.settings.defaultEngine));
+  if (native && engine?.kind !== 'system') throw new Error('本机模式需要系统浏览器');
   if (!engine) throw new Error('没有可用的浏览器内核，请先到「内核管理」下载');
 
   const upstream = normalizeUpstream(profile.proxy);
@@ -302,7 +309,7 @@ async function startProfile(profile, opts) {
         }
         ipCheckFailed = true;
       }
-    } else if (!opts.force) {
+    } else if (!opts.force && !native) {
       try {
         ipInfo = isPhysical
           ? await checkProxy({ type: 'socks5', host: '127.0.0.1', port: relayPort }, 6000)
@@ -312,15 +319,15 @@ async function startProfile(profile, opts) {
       }
     }
 
-    if (ipInfo) {
+    if (ipInfo && !native) {
       fp = applyIpLocale(fp, ipInfo);
     }
 
     // 屏幕分辨率伪装和 Geolocation 覆盖都要靠 CDP，所以开着它们就必须有调试端口。
     const needScreenPatch = engine.kind === 'fingerprint' && fp.spoofScreen !== false && fp.screen?.w;
-    const needGeoPatch = Boolean(fp.geolocation);
-    cdpPort = profile.automation || engine.kind === 'system' || needScreenPatch || needGeoPatch ? await freePort() : 0;
-    needCdpPatch = Boolean(cdpPort && (engine.kind === 'system' || needScreenPatch || needGeoPatch));
+    const needGeoPatch = !native && Boolean(fp.geolocation);
+    cdpPort = profile.automation || (!native && engine.kind === 'system') || needScreenPatch || needGeoPatch ? await freePort() : 0;
+    needCdpPatch = Boolean(!native && cdpPort && (engine.kind === 'system' || needScreenPatch || needGeoPatch));
     deferStartUrl = Boolean(needCdpPatch && profile.startUrl && profile.startUrl !== 'about:blank');
 
     const grid = { ...db.settings.windowGrid };
@@ -332,7 +339,7 @@ async function startProfile(profile, opts) {
 
     const dir = profileDir(profile.id);
     fs.mkdirSync(dir, { recursive: true });
-    syncProfilePreferences(dir, fp);
+    if (!native) syncProfilePreferences(dir, fp);
 
     const requestedHeadless = typeof opts.headless === 'boolean'
       ? opts.headless
@@ -348,11 +355,11 @@ async function startProfile(profile, opts) {
       deferStartUrl,
     });
     headless = args.some((arg) => /^--headless(?:=|$)/i.test(arg));
-    const executable = headless
+    const executable = headless || profile.dockIcon !== true
       ? engine.path
       : await dockBrowser(engine.path, profile.id, profile.name, profile.iconColor);
     const childEnv = { ...process.env };
-    if (fp.timezone) childEnv.TZ = fp.timezone;
+    if (!native && fp.timezone) childEnv.TZ = fp.timezone;
 
     proc = await withAppleLanguages(engine, fp, async () => {
       const child = spawn(executable, args, { stdio: 'ignore', detached: false, env: childEnv });
@@ -412,33 +419,6 @@ async function startProfile(profile, opts) {
     } catch (err) {
       state.settingsWarning = '部分浏览器设置未能应用';
       console.error(`[patch] ${profile.name}: ${err.message}`);
-    }
-  }
-
-  // 记录最近一次运行信息，并在开启 autoLocale 时把本次实际对齐的语言/时区同步回环境，方便列表直接查看
-  const stored = db.profiles.find((p) => p.id === profile.id);
-  if (stored) {
-    stored.lastRunAt = Date.now();
-    if (ipInfo) stored.lastIpInfo = ipInfo;
-    if (ipInfo && fp.autoLocale !== false) {
-      stored.fingerprint = {
-        ...stored.fingerprint,
-        lang: fp.lang,
-        acceptLang: fp.acceptLang,
-        timezone: fp.timezone,
-        ...(fp.geolocation ? { geolocation: fp.geolocation } : {}),
-      };
-    }
-    stored.appliedFingerprint = {
-      lang: fp.lang,
-      acceptLang: fp.acceptLang,
-      timezone: fp.timezone,
-      ...(fp.geolocation ? { geolocation: fp.geolocation } : {}),
-    };
-    try {
-      save();
-    } catch (err) {
-      console.error('[launcher] 无法保存最近运行记录', err);
     }
   }
 
@@ -520,12 +500,20 @@ export function adoptOrphans() {
         const profileId = dirMatch[1];
         if (running.has(profileId)) continue;
         const portMatch = cmd.match(/--remote-debugging-port=(\d+)/);
+        let cdpPort = portMatch ? Number(portMatch[1]) : 0;
+        if (portMatch?.[1] === '0') {
+          try {
+            const file = path.join(profileDir(profileId), 'DevToolsActivePort');
+            const [port, browser] = fs.readFileSync(file, 'utf8').split('\n');
+            if (browser?.startsWith('/devtools/browser/') && +port > 0 && +port <= 65535) cdpPort = +port;
+          } catch { /* 端口文件可能尚未生成 */ }
+        }
         running.set(profileId, {
           pid: Number(pid),
           proc: null,
           relay: null,
           relayPort: 0,
-          cdpPort: portMatch ? Number(portMatch[1]) : 0,
+          cdpPort,
           engineId: '',
           engineName: '（重启前已打开）',
           startedAt: 0,

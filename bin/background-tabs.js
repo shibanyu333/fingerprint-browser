@@ -3,7 +3,7 @@ import { once } from 'node:events';
 import { setTimeout as delay } from 'node:timers/promises';
 
 export const tabCommands = {
-  agent: '连接本环境；若尚未打开则在后台启动',
+  agent: '连接本环境；若尚未打开则在后台启动，可加 --with-capture 开始轻量抓包',
   tabs: '列出本环境的网页和 tabId',
   'tab-open': '在本环境新建后台标签页（--url 网址）',
   'tab-read': '读取指定页面的文本和可操作元素（--tab ID）',
@@ -71,6 +71,9 @@ async function getJson(url) {
 
 export async function backgroundCommand(command, id, values, request) {
   const endpoint = '/api/profiles/' + id;
+  if (values['with-capture'] && !(await request('/api/options')).metadataCapture) {
+    throw new Error('当前管理端不支持轻量抓包，请在环境关闭后重启管理端');
+  }
   let conn;
   try { conn = await request(endpoint + '/connection'); }
   catch (err) {
@@ -89,7 +92,14 @@ export async function backgroundCommand(command, id, values, request) {
   }
   if (conn.profileId !== id || !Number.isInteger(conn.cdpPort) || conn.cdpPort < 1 || conn.cdpPort > 65535) throw new Error('环境连接信息无效');
   const base = 'http://127.0.0.1:' + conn.cdpPort;
-  if (command === 'agent') return { profileId: id, cdpUrl: base };
+  if (command === 'agent') {
+    const result = { profileId: id, cdpUrl: base };
+    if (values['with-capture']) {
+      const session = await request(endpoint + '/capture/start', 'POST', { metadataOnly: true, reuse: true });
+      result.capture = { id: session.capture.id, reused: !!session.reused, metadataOnly: !!session.capture.options?.metadataOnly };
+    }
+    return result;
+  }
   if (command === 'tab-open') {
     const url = new URL(values.url || 'about:blank');
     if (!['https:', 'http:'].includes(url.protocol) && url.href !== 'about:blank') throw new Error('请输入 HTTP 或 HTTPS 网址');

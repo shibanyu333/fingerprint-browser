@@ -2,7 +2,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 
 export const captureCommands = {
-  'capture-start': '开始抓包（环境需运行中且有调试端口；--no-bodies --max-body --max-post-data --max-entries --max-ws-frames --max-ws-frame-bytes）',
+  'capture-start': '开始抓包（可用 --metadata-only 仅记录网络概要；--no-bodies --max-body --max-post-data --max-entries --max-ws-frames --max-ws-frame-bytes）',
   'capture-stop': '停止抓包并保存记录',
   'capture-status': '查看当前或最近一次抓包状态与数量（--capture 查看指定记录）',
   'capture-list': '列出捕获的请求（--limit --after --before --method --status --url --search --type --tab --failed --order --capture）',
@@ -39,6 +39,10 @@ export async function captureCommand(command, id, values, request) {
   const base = `/api/profiles/${encodeURIComponent(id)}/capture`;
   if (command === 'capture-start') {
     const body = {};
+    if (values['metadata-only']) {
+      if (!(await request('/api/options')).metadataCapture) throw new Error('当前管理端不支持轻量抓包，请在环境关闭后重启管理端');
+      body.metadataOnly = true;
+    }
     if (values['no-bodies']) body.captureBodies = false;
     if (values['max-body'] !== undefined) body.maxBodyBytes = numeric(values['max-body']);
     if (values['max-post-data'] !== undefined) body.maxPostDataBytes = numeric(values['max-post-data']);
@@ -84,7 +88,7 @@ export async function captureCommand(command, id, values, request) {
     if (values.out) {
       const target = path.resolve(String(values.out));
       fs.mkdirSync(path.dirname(target), { recursive: true });
-      fs.writeFileSync(target, JSON.stringify(har, null, 2));
+      fs.writeFileSync(target, JSON.stringify(har, null, 2), { mode: 0o600 });
       return {
         capture: data.capture?.id || '',
         path: target,

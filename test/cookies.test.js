@@ -76,7 +76,7 @@ test('cookies CLI exports JSON and Netscape files from a running environment', {
   await Promise.all(files.map((f) => cp(path.join(project, f), path.join(root, f), { recursive: true })));
   await symlink(path.join(project, 'node_modules'), path.join(root, 'node_modules'));
   const base = 'http://127.0.0.1:' + port;
-  service = spawn(process.execPath, ['server/index.js'], {
+  service = spawn(path.join(project, '.build/manager'), [], {
     cwd: root, env: { ...process.env, PORT: String(port) }, stdio: 'ignore',
   });
   for (let i = 0; i < 200; i++) {

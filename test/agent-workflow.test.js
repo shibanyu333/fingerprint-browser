@@ -59,7 +59,7 @@ test('real Chrome opens and operates an inactive tab inside the selected environ
   await Promise.all(files.map(f => cp(path.join(project, f), path.join(root, f), { recursive: true })));
   await symlink(path.join(project, 'node_modules'), path.join(root, 'node_modules'));
   const base = 'http://127.0.0.1:' + port;
-  service = spawn(process.execPath, ['server/index.js'], {
+  service = spawn(path.join(project, '.build/manager'), [], {
     cwd: root, env: { ...process.env, PORT: String(port) }, stdio: 'ignore',
   });
   for (let i = 0; i < 200; i++) {
@@ -122,6 +122,18 @@ test('real Chrome opens and operates an inactive tab inside the selected environ
   } finally {
     page.close();
   }
+  const click = selector => cli('tab-click', a.id, ...managerTab, '--selector', selector);
+  await click('#btn-new');
+  await cli('tab-fill', a.id, ...managerTab, '--selector', '[data-f="name"]', '--text', 'Native UI QA');
+  await click('[data-tab="fp"]');
+  assert.match((await cli('tab-read', a.id, ...managerTab)).text, /使用已安装的系统浏览器/);
+  await click('[data-tab="adv"]');
+  await click('[data-f="dockIcon"]');
+  await click('[data-x="save"]');
+  const list = await cli('list');
+  const added = list.data.list.find(profile => profile.name === 'Native UI QA');
+  assert.equal(added.deviceMode, 'native');
+  assert.equal(added.dockIcon, true);
   await cli('tab-click', a.id, ...managerTab, '--selector', `tr[data-id="${b.id}"] [data-act="agent"]`);
   assert.match((await cli('tab-read', a.id, ...managerTab)).text, /开启自动化并复制/);
   assert.equal((await cli('agent', a.id)).profileId, a.id);

@@ -130,7 +130,7 @@ test('built-in capture records requests and bodies for agents through CLI/API an
   await Promise.all(files.map((f) => cp(path.join(project, f), path.join(root, f), { recursive: true })));
   await symlink(path.join(project, 'node_modules'), path.join(root, 'node_modules'));
   const base = 'http://127.0.0.1:' + port;
-  service = spawn(process.execPath, ['server/index.js'], {
+  service = spawn(path.join(project, '.build/manager'), [], {
     cwd: root, env: { ...process.env, PORT: String(port) }, stdio: 'ignore',
   });
   for (let i = 0; i < 200; i++) {
@@ -244,4 +244,22 @@ test('built-in capture records requests and bodies for agents through CLI/API an
   const stoppedSecond = await cli('capture-stop', profile.id, '--capture', second.capture.id);
   assert.equal(stoppedSecond.capture.id, second.capture.id);
   assert.equal(stoppedSecond.active, false);
+
+  const light = await cli('agent', profile.id, '--with-capture');
+  assert.equal(light.capture.metadataOnly, true);
+  assert.equal(light.capture.reused, false);
+  const reused = await cli('agent', profile.id, '--with-capture');
+  assert.equal(reused.capture.reused, true);
+  assert.equal(reused.capture.id, light.capture.id);
+  await cli('tab-open', profile.id, '--url', fixtureUrl + '?debug=omit-me');
+  const lightReq = await cli('capture-wait', profile.id, '--after', '0', '--method', 'POST', '--url', '/api/data', '--timeout', '12');
+  assert.equal(lightReq.request.status, 200);
+  assert.equal(lightReq.request.url, fixtureUrl + 'api/data');
+  assert.deepEqual(lightReq.request.requestHeaders, {});
+  assert.deepEqual(lightReq.request.responseHeaders, {});
+  assert.equal(lightReq.request.postData, null);
+  assert.equal(lightReq.request.responseBody, null);
+  await cli('capture-stop', profile.id, '--capture', light.capture.id);
+  const summary = await cli('capture-har', profile.id, '--capture', light.capture.id);
+  assert.doesNotMatch(JSON.stringify(summary), /omit-me|hello|X-Fixture|x=1|echoed/i);
 });

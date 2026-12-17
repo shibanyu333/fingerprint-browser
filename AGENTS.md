@@ -8,16 +8,18 @@ AI 后台任务使用 `agent <ID> --json`，已打开的环境会被复用。通
 
 使用 `--help --json` 可以离线读取命令和参数。用户要恢复误删的环境时，先用 `trash --json` 定位原 ID，再用 `restore <ID> --json`。
 
-需要查看网页网络请求（抓包）时，先确保环境已运行并有调试端口（`agent <ID> --json` 启动后台环境；开启自动化、屏幕伪装或位置自动配置会提供调试端口），然后：
+需要查看网页网络请求（抓包）时，先确保环境已运行并有调试端口（先在高级设置中开启自动化，已运行的环境需重开），然后：
 
 ```bash
-npm run --silent cli -- capture-start <ID> --json
+npm run --silent cli -- agent <ID> --with-capture --json
 npm run --silent cli -- capture-list <ID> --limit 50 --json
 npm run --silent cli -- capture-get <ID> --request r12 --json
 npm run --silent cli -- capture-wait <ID> --method POST --url /api/ --timeout 15 --json
 npm run --silent cli -- capture-har <ID> --out capture.har
-npm run --silent cli -- capture-stop <ID> --json
+npm run --silent cli -- capture-stop <ID> --capture <本次抓包ID> --json
 ```
+
+`--with-capture` 新建轻量抓包，省略查询参数、头、正文和消息帧。若返回 `capture.reused: true`，已有任务保持原模式，不要停止。网址路径仍可能含有敏感数据。
 
 `capture-wait` 只等待命令调用之后出现的新请求；若请求可能已经开始或已完成，先用 `capture-list --after <seq>` 或 `capture-list --url <关键字>` 查询。抓包记录停止后仍可查询，导出 HAR 用 `capture-har`。
 

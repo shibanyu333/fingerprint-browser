@@ -2,8 +2,14 @@
 
 用于单机管理多个浏览器环境。每个环境使用独立的 Chromium 用户数据目录，并可单独设置内核、代理和指纹参数。
 
-内核用的是 [fingerprint-chromium](https://github.com/adryfish/fingerprint-chromium)（BSD-3 协议），
-在 C++ 源码层改写指纹；管理端、代理认证中继、批量操作是本项目自己写的。详见 `REUSED.md`。
+Go 管理端负责本机 HTTP API、配置存储、批量操作和本机直连浏览器的启动。浏览器适配进程、网络抓包和 CLI 继续使用 Node.js，管理界面使用原生 HTML、CSS 和 JavaScript。代理、旧版自定义配置以及可选的 [fingerprint-chromium](https://github.com/adryfish/fingerprint-chromium) 内核继续兼容，详见 `REUSED.md`。
+
+## 升级与数据保留
+
+- 首次构建需要 Go 1.23+、Node.js 20+ 和 `npm ci`。运行 `npm test` 会编译 Go 管理端并执行 Go 与 Node.js 测试。可使用 `npm run build` 单独编译。
+- 旧服务仍有运行中的环境时，请继续使用现有窗口。待所有环境关闭后退出并重开管理端。通过 `npm run --silent cli -- health --json` 确认返回 `"backend":"go"`。请勿对同一数据目录同时运行新旧服务。
+- 原有环境 ID、分组、代理、指纹设置及 `profiles/<ID>` 目录沿用。启动时只读取现有配置，首次写入前将原文件备份到 `data/db.json.before-go`。备份包含代理等私密数据，请勿上传。配置解析失败会停止启动，写入前发现文件被其他进程修改也会中止保存。
+- 新建、批量创建和快速直连默认使用本机参数。接口可指定 `deviceMode: "native"` 或 `"custom"`。旧记录缺少该字段时继续沿用原有自定义模式。本机模式使用已安装的 Chrome、Edge 或 Brave，不注入设备脚本，不覆盖屏幕、时区或语言。本机直连启动跳过 IP 查询，仅在启用自动化时申请调试端口。不同数据目录仍可能呈现相同的硬件特征。
 
 ## 启动
 
@@ -62,25 +68,25 @@ socks5://用户名:密码@1.2.3.4:1080
 
 加完点「全部检测」，确认每条都能通、出口国家对得上。
 
-**3. 建环境** —— 「批量创建」比如 5 个，每个会自动分到**不同的随机指纹种子**。
+**3. 建环境** —— 在「批量创建」中选择数量和设备参数，各环境使用独立数据目录。
    然后逐个「编辑」→「代理 IP」标签页，绑定各自的代理。
 
 **4. 打开** —— 勾选几个点「打开选中」，窗口会自动排成网格，不会叠在一起。
 
 ## 几个要理解的概念
 
-### 指纹种子
+### 自定义模式的指纹种子
 指纹种子随环境保存。支持该参数的内核会用种子生成部分浏览器属性，批量创建和克隆环境时会分配新种子。网页最终能读取哪些属性，还取决于实际启动的内核、版本和硬件。
 
 ### 代理与直连模式
-新建环境默认使用「直连模式（使用本机当前 IP）」，也可在环境列表顶部直接点「新建直连环境」一键按当前本机 IP 创建环境。直连模式沿用电脑当前的实际网络出口（本机开着代理软件就走当前节点，没开就走本地宽带），每次打开或点「检测」时自动识别当前出口 IP 的国家与时区，对齐浏览器语言、`Accept-Language`、时区指纹和 Geolocation 坐标。
+「新建直连环境」沿用电脑当前的实际网络出口，包括已启用的系统代理。需要查询出口信息时点击「检测」。本机模式下检测仅显示结果，不会修改设备参数。
 
-若需要无视本机系统代理，可在「代理 IP」→「代理来源」选择「绕过本机代理（物理网卡直连）」（批量创建也可选择）。物理网卡直连通过只监听本机的 SOCKS5 服务转发网页请求，把域名解析和 TCP 连接绑定到可用的有线网卡或 Wi-Fi，同样会在打开或检测时按物理网卡出口 IP 自动对齐语言、时区和 Geolocation 坐标。系统强制 VPN 或网络过滤器仍可能拦截连接，物理网卡不可用时该环境不会回退到系统代理。首次启用时使用 Xcode 命令行工具编译本机组件，之后复用缓存。
+若需要无视本机系统代理，可在「代理 IP」→「代理来源」选择「绕过本机代理（物理网卡直连）」（批量创建也可选择）。物理网卡直连通过只监听本机的 SOCKS5 服务转发网页请求，把域名解析和 TCP 连接绑定到可用的有线网卡或 Wi-Fi。系统强制 VPN 或网络过滤器仍可能拦截连接，物理网卡不可用时该环境不会回退到系统代理。首次启用时使用 Xcode 命令行工具编译本机组件，之后复用缓存。
 
 环境也可以引用代理池，或保存单独的代理设置。配置上游代理后，管理端通过本机中继连接上游。出口检测会向 ip-api.com（HTTP）和 ipwho.is（HTTPS）查询出口位置，两家服务会收到查询流量的出口 IP。使用 HTTPS 上游代理时会验证证书和主机名。
 
 ### 自动校正语言、时区与地理位置
-默认开着（环境指纹里的「按当前出口 IP 自动配置」），直连模式、物理网卡直连和上游代理模式均支持。打开或检测环境时会先查实际出口 IP 所在国家、时区与城市坐标，自动同步：
+仅适用于自定义模式（环境指纹里的「按当前出口 IP 自动配置」），直连模式、物理网卡直连和上游代理模式均支持。打开或检测环境时会先查实际出口 IP 所在国家、时区与城市坐标，自动同步：
 
 - 浏览器语言、`Accept-Language` 与 `Default/Preferences` 语言偏好
 - 时区（启动参数、`TZ`、Intl 时区覆盖）
@@ -98,8 +104,8 @@ socks5://用户名:密码@1.2.3.4:1080
 |---|---|
 | 开一批 | 勾选 → 「打开选中」，自动排列窗口 |
 | 全关 | 「全部关闭」 |
-| 复制一个环境 | 「⋯」→「克隆环境」（会自动换新指纹） |
-| 觉得某个号指纹脏了 | 「⋯」→「重新随机指纹」 |
+| 复制一个环境 | 「⋯」→「克隆环境」（不复制原目录，不继承独立图标） |
+| 更新自定义配置种子 | 「⋯」→「重新随机指纹」 |
 | 彻底重来 | 「⋯」→「删除环境并清空 Cookie 数据」 |
 | 找回误删环境 | 「设置与备份」→「环境回收站」→「恢复」，会沿用原 ID 和数据目录 |
 | 分组管理 | 左侧「分组」旁的 `+`；勾选环境后用「移动到分组…」 |
@@ -152,12 +158,15 @@ npm run --silent cli -- tab-click env_xxx --tab TAB_ID --selector '#submit'
 
 ### 内置网络抓包（面向 AI / 脚本）
 
-每个环境都可以直接抓取其网页请求，不需要安装代理或 CA 证书。实现复用浏览器原生 **CDP Network 域**，设计参考了 Playwright 的事件缓冲模型、Chrome DevTools 的 Network 面板、HAR 1.2 格式以及 mitmproxy 的按序记录思路；数据保存在 `data/captures/<环境ID>/`，包含请求头、Cookie、请求体和响应体，属于敏感数据，请与 `data/db.json` 一并保管。
+启用自动化后可以记录本环境的网页请求，不需要安装代理或 CA 证书。实现复用浏览器原生 **CDP Network 域**，设计参考了 Playwright 的事件缓冲模型、Chrome DevTools 的 Network 面板、HAR 1.2 格式以及 mitmproxy 的按序记录思路；数据保存在 `data/captures/<环境ID>/`。完整模式可包含请求头、Cookie、请求体和响应体，属于敏感数据，请与 `data/db.json` 一并保管。
 
-开始前环境必须正在运行并有调试端口。开启「自动化端口」、使用默认的屏幕伪装或位置自动配置时都会提供调试端口；如果环境没有调试端口，`capture-start` 会提示先开启后重开环境。抓包会覆盖当前已打开的页面以及之后新开的标签页。
+先在「编辑 → 高级」启用自动化端口，已运行的环境需重开。抓包覆盖该环境当前和后续打开的标签页。仅在授权范围内诊断网络。
+
+管理界面默认勾选轻量抓包。AI 可用 `agent <ID> --with-capture --json` 连接并开启轻量抓包。若返回 `capture.reused: true`，已有任务会保留原模式，请检查 `capture.metadataOnly`，不要停止他人创建的任务。轻量模式在保存前移除网址中的账号、查询参数和片段，省略请求头、响应头、请求体、响应体和 WebSocket 消息帧。网址路径仍可能包含个人信息。单独调用 `capture-start` 时为兼容旧脚本仍默认完整模式。
 
 ```bash
-npm run --silent cli -- capture-start env_xxx --json
+npm run --silent cli -- agent env_xxx --with-capture --json
+# 已运行的环境也可单独执行 capture-start env_xxx --metadata-only --json
 npm run --silent cli -- capture-status env_xxx --json
 npm run --silent cli -- capture-list env_xxx --limit 50 --json
 npm run --silent cli -- capture-list env_xxx --method POST --status 4xx --url /api/ --json
@@ -168,7 +177,7 @@ npm run --silent cli -- capture-stop env_xxx --json
 ```
 
 - 记录 HTTP 请求/响应（method、URL、状态、请求/响应头、请求体、响应体、耗时、失败信息）和 WebSocket 握手及收发帧。
-- 响应体默认保存（单条上限 1 MiB，可用 `--max-body` 调整；`--no-bodies` 只记元数据），每条请求有递增序号 `seq`，`capture-list --after <seq>` 可增量拉取。
+- 响应体默认保存（单条上限 1 MiB，可用 `--max-body` 调整；`--no-bodies` 仅省略响应体，轻量抓包用 `--metadata-only`），每条请求有递增序号 `seq`，`capture-list --after <seq>` 可增量拉取。
 - `capture-wait` 适合 AI 工作流：先发命令等待下一条匹配的新请求（可按 URL、方法、状态码、关键字过滤），拿到完整响应体后再继续操作页面；若请求在等待开始前已完成，用 `capture-list --after <seq>` 查询。
 - `capture-har` 导出标准 HAR 1.2，可直接放进 Chrome DevTools 或兼容工具分析；停止抓包后记录仍可查询和导出（默认保留最近 30 次）。
 - 管理界面环境「⋯」菜单里也有「网络抓包」面板，可开始/停止、查看请求详情和导出 HAR。
@@ -187,7 +196,7 @@ npm run --silent cli -- cookies env_xxx --domain chatgpt.com --out ~/Desktop/coo
 
 - 支持 JSON 数组和 Netscape `cookies.txt` 两种格式，可通过 `--format json|netscape` 指定；省略 `--out` 时输出到标准输出，未指定 `--format` 时 `.txt` 后缀自动使用 Netscape 格式。
 - `--domain chatgpt.com` 会同时匹配 `chatgpt.com` 和 `.chatgpt.com` 等子域。
-- 环境未运行时会返回明确错误，请先打开环境（开启自动化、屏幕伪装或位置自动配置会提供调试端口）。
+- 环境未运行时会返回明确错误，请先开启自动化端口并重新打开环境。
 - 管理界面「⋯」菜单里的「导出 Cookie」也支持按域名过滤并下载 JSON / Netscape 文件。
 - REST 接口：`GET /api/profiles/<ID>/cookies?domain=...`。
 - Cookie 属于敏感登录凭据，导出的文件默认设为仅当前用户可读写，请妥善保管。
@@ -195,7 +204,7 @@ npm run --silent cli -- cookies env_xxx --domain chatgpt.com --out ~/Desktop/coo
 ### 无头模式与窗口启动
 
 - **无头模式（`--headless=new`）**：可在「编辑环境 → 高级」或「批量创建」中勾选「默认以无头模式启动」，也可在环境列表点击「无头」/「无头打开选中」、在「⋯」菜单选择「无头模式打开」，或使用 CLI `start <ID> --headless` 及 `/api/v1/browser/start?profile_id=<ID>&headless=1`。默认无头的环境仍可通过「有界面」按钮或 `start <ID> --headed` 临时打开可见窗口。
-- **直接打开窗口，不创建应用图标**：启动浏览器环境时直接使用已选内核打开独立窗口，不再为每个环境克隆 `.app` 文件或生成独立应用图标；每个环境仍保持独立的数据目录、指纹、代理与时区隔离。
+- **独立图标由用户选择**。默认使用浏览器原程序，不为环境创建独立 `.app`。如需区分环境，在「编辑 → 高级」勾选「为这个环境创建独立 Dock 图标」，下次有界面打开时生成。取消勾选后再次打开会使用原程序，已有缓存不会自动删除。macOS 仍可能显示运行中的浏览器图标。无头启动不生成图标。
 
 ### 接入开源浏览器客户端
 
@@ -210,7 +219,7 @@ npm run --silent cli -- cookies env_xxx --domain chatgpt.com --out ~/Desktop/coo
 
 ### 本机 HTTP 接口
 
-同一台电脑上的客户端也可以调用 `GET /api/health`、`GET /api/v1/user/list`、`GET /api/profiles/<ID>/connection`。已有脚本使用的 `/api/v1/browser/start`、`stop` 和 `active` 接口继续可用。其中旧版 `start` 接口会主动请求以自动化模式启动。完整的 `/api/state` 可能包含代理认证信息，列出环境时使用概要接口即可。
+同一台电脑上的客户端也可以调用 `GET /api/health`、`GET /api/v1/user/list`、`GET /api/profiles/<ID>/connection`。已有脚本使用的 `/api/v1/browser/start`、`stop` 和 `active` 接口继续可用。旧版 `start` 接口遵循已保存的自动化开关。完整的 `/api/state` 可能包含代理认证信息，列出环境时使用概要接口即可。
 
 ## 隐私边界
 
@@ -235,8 +244,9 @@ npm run --silent cli -- cookies env_xxx --domain chatgpt.com --out ~/Desktop/coo
 ```
 指纹浏览器.app     双击启动（1MB，只是个壳，真正的程序在下面）
 server/
-  index.js         REST API + 静态服务
-  store.js         JSON 存储（原子写 + 损坏自动备份）
+  manager/         Go 管理端、原子存储和本机直连启动
+  driver.js        浏览器适配进程（标准输入输出管道）
+  store.js         浏览器目录与文件工具
   fingerprint.js   指纹参数生成、国家→语言时区定位映射
   capture.js       内置网络抓包（CDP Network / HAR / WebSocket）
   cookies.js       Cookie 读取与 JSON / Netscape 导出

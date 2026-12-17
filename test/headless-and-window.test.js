@@ -56,10 +56,10 @@ test('buildArgs handles headless mode and rejects conflicting custom switches', 
   );
 });
 
-test('launcher uses dockBrowser only for headed launches and skips it in headless mode', async () => {
+test('legacy launcher creates app bundles only when explicitly requested', async () => {
   const src = await readFile(path.join(project, 'server/launcher.js'), 'utf8');
   assert.ok(src.includes('./dock-browser.js'));
-  assert.match(src, /headless\s*\?\s*engine\.path\s*:\s*await\s+dockBrowser\(/);
+  assert.match(src, /headless \|\| profile\.dockIcon !== true\s*\?\s*engine\.path\s*:\s*await\s+dockBrowser\(/);
 });
 
 test('headless mode works across profile config, REST API, batch launch, legacy API and CLI without creating dock apps', {
@@ -87,7 +87,7 @@ test('headless mode works across profile config, REST API, batch launch, legacy 
   await symlink(path.join(project, 'node_modules'), path.join(root, 'node_modules'));
 
   const base = `http://127.0.0.1:${port}`;
-  service = spawn(process.execPath, ['server/index.js'], {
+  service = spawn(path.join(project, '.build/manager'), [], {
     cwd: root,
     env: { ...process.env, PORT: String(port) },
     stdio: 'ignore',

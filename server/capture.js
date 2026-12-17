@@ -36,13 +36,37 @@ const clampNumber = (value, min, max, fallback) => {
   return Math.min(max, Math.max(min, n));
 };
 
+// Drop sensitive fields before an event reaches any queue, filter or disk writer.
+function networkMetadata(p) {
+  function address(raw) {
+    try {
+      const u = new URL(raw);
+      return ['http:', 'https:', 'ws:', 'wss:'].includes(u.protocol)
+        ? u.origin + u.pathname : u.protocol;
+    } catch { return ''; }
+  }
+  const response = r => r && ({
+    url: address(r.url), status: r.status, mimeType: r.mimeType,
+    protocol: r.protocol, fromDiskCache: r.fromDiskCache,
+    fromServiceWorker: r.fromServiceWorker, encodedDataLength: r.encodedDataLength,
+  });
+  return {
+    requestId: p.requestId, type: p.type, timestamp: p.timestamp,
+    wallTime: p.wallTime, encodedDataLength: p.encodedDataLength,
+    url: address(p.url), errorText: /^net::ERR_[A-Z_]+$/.test(p.errorText) ? p.errorText : '',
+    request: p.request && { url: address(p.request.url), method: p.request.method },
+    response: response(p.response), redirectResponse: response(p.redirectResponse),
+  };
+}
+
 function normalizeOptions(input = {}) {
   return {
-    captureBodies: input.captureBodies !== false && input.bodies !== false,
+    metadataOnly: input.metadataOnly === true,
+    captureBodies: input.metadataOnly !== true && input.captureBodies !== false && input.bodies !== false,
     maxBodyBytes: clampInt(input.maxBodyBytes ?? input.maxBody, 1024, 16 * 1024 * 1024, 1024 * 1024),
     maxPostDataBytes: clampInt(input.maxPostDataBytes, 1024, 4 * 1024 * 1024, 256 * 1024),
     maxEntries: clampInt(input.maxEntries, 100, 50000, 5000),
-    maxWebSocketFrames: clampInt(input.maxWebSocketFrames, 0, 5000, 500),
+    maxWebSocketFrames: input.metadataOnly === true ? 0 : clampInt(input.maxWebSocketFrames, 0, 5000, 500),
     maxWebSocketFrameBytes: clampInt(input.maxWebSocketFrameBytes, 256, 1024 * 1024, 8192),
   };
 }
@@ -570,7 +594,7 @@ class CaptureSession {
     }
     record.ready = (async () => {
       try {
-        await this.send('Network.enable', {
+        await this.send('Network.enable', this.options.metadataOnly ? { maxPostDataSize: 0 } : {
           maxPostDataSize: this.options.maxPostDataBytes,
           maxTotalBufferSize: Math.min(200 * 1024 * 1024, this.options.maxBodyBytes * 16 + 16 * 1024 * 1024),
           maxResourceBufferSize: Math.min(64 * 1024 * 1024, this.options.maxBodyBytes * 4 + 4 * 1024 * 1024),
@@ -654,6 +678,10 @@ class CaptureSession {
     const info = this.sessions.get(sessionId);
     if (!info?.enabled) return;
 
+    if (this.options.metadataOnly) {
+      if (method.endsWith('ExtraInfo') || method.startsWith('Network.webSocketFrame')) return;
+      params = networkMetadata(params);
+    }
     switch (method) {
       case 'Network.requestWillBeSent':
         this.onRequestWillBeSent(params, sessionId, info);

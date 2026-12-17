@@ -42,7 +42,7 @@ test('deleted environments keep their original storage across restart, import an
   const env = { ...process.env, PORT: String(port) };
 
   async function start() {
-    service = spawn(process.execPath, ['server/index.js'], { cwd: root, env, stdio: 'ignore' });
+    service = spawn(path.join(project, '.build/manager'), [], { cwd: root, env, stdio: 'ignore' });
     for (let i = 0; i < 300 && service.exitCode === null; i++) {
       if (await fetch(base + '/health').then((r) => r.ok, () => false)) return;
       await delay(100);

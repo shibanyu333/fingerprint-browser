@@ -12,12 +12,12 @@ die() {
   exit 1
 }
 
-# 程序目录：优先用安装时的位置，其次假设 .app 就放在程序目录里面
-PROJECT="/Users/shibanyu/指纹"
-if [ ! -f "$PROJECT/server/index.js" ]; then
-  PROJECT="$(dirname "$APP_BUNDLE")"
+# 程序目录：优先用 .app 所在目录，否则尝试用户主目录下的指纹文件夹
+PROJECT="$(dirname "$APP_BUNDLE")"
+if [ ! -f "$PROJECT/bin/manager" ]; then
+  PROJECT="$HOME/指纹"
 fi
-[ -f "$PROJECT/server/index.js" ] || die "找不到程序文件。\n\n这个 App 需要和「指纹」文件夹放在一起，或者把文件夹放回 /Users/shibanyu/指纹。"
+[ -f "$PROJECT/bin/manager" ] || die "找不到程序文件。\n\n这个 App 需要和「指纹」文件夹放在一起，或者把文件夹放回 ~/指纹。"
 
 # 从 GUI 启动时 PATH 只有 /usr/bin:/bin:/usr/sbin:/sbin，
 # nvm / homebrew / hermes 装的 node 一个都不在里面，只能挨个位置找。
@@ -55,17 +55,22 @@ if [ -n "$NODE_MAJOR" ] && [ "$NODE_MAJOR" -lt 20 ] 2>/dev/null; then
   die "Node.js 版本过低（当前 v$NODE_MAJOR，需要 20 以上）。\n\n找到的位置：$NODE"
 fi
 
+export PATH="$PATH:/opt/homebrew/bin:/usr/local/go/bin:/usr/local/bin"
+if [ ! -x "$PROJECT/.build/manager" ] && ! command -v go >/dev/null; then
+  die "首次启动需要安装 Go 1.23 或更新版本。"
+fi
 mkdir -p "$PROJECT/data"
 
 # 服务已经在跑就直接复用，不重复启动
 STARTED_HERE=""
 if ! curl --noproxy '*' -fs -m 2 "$URL/api/state" >/dev/null 2>&1; then
   cd "$PROJECT" || die "无法进入程序目录"
-  "$NODE" server/index.js >> "$PROJECT/data/server.log" 2>&1 &
+  PORT="$PORT" FPB_NODE="$NODE" bin/manager >> "$PROJECT/data/server.log" 2>&1 &
   SERVER_PID=$!
   STARTED_HERE=1
-  for _ in $(seq 1 40); do
-    curl -s -m 1 "$URL/api/state" >/dev/null 2>&1 && break
+  for _ in $(seq 1 120); do
+    kill -0 "$SERVER_PID" 2>/dev/null || break
+    curl --noproxy '*' -fs -m 1 "$URL/api/health"  >/dev/null 2>&1 && break
     sleep 0.5
   done
   if ! curl --noproxy '*' -fs -m 2 "$URL/api/state" >/dev/null 2>&1; then
@@ -78,7 +83,7 @@ fi
 LEGACY_PID=""
 if [ -z "$STARTED_HERE" ] && "$NODE" -e "
   Promise.all([fetch('$URL/api/health').then(r=>r.json()),fetch('$URL/api/options').then(r=>r.json())])
-    .then(([h,o])=>process.exit(h.service==='fingerprint-browser' && o.ok && !o.backgroundAgents ? 0 : 1))
+    .then(([h,o])=>process.exit(h.service==='fingerprint-browser' && o.ok && h.backend!=='go' ? 0 : 1))
     .catch(()=>process.exit(1))"; then
   candidate="$(/usr/sbin/lsof -nP -t -iTCP:$PORT -sTCP:LISTEN 2>/dev/null)"
   if [[ "$candidate" =~ ^[0-9]+$ ]] && /usr/sbin/lsof -a -p "$candidate" -d cwd -Fn | /usr/bin/grep -Fxq "n$PROJECT"; then

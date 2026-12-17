@@ -16,12 +16,11 @@ export function agentPrompt(profile, projectDir, port) {
     cli + 'tab-click ' + id + ' --tab TAB_ID --selector "CSS"' + flags,
     cli + 'tab-fill ' + id + ' --tab TAB_ID --selector "CSS" --text "填写内容"' + flags,
     '全程在指定标签页后台操作，保留我的前台窗口、其他标签页及现有连接。完成后读取页面确认结果。',
-    '需要查看网页发出的网络请求（抓包）时，先确保环境已运行：',
-    cli + 'capture-start ' + id + flags,
+    '需要诊断网络时，可以连接并开始轻量抓包。若返回 reused 为 true，保留原抓包任务。网址路径仍可能含敏感信息。',
+    cli + 'agent ' + id + ' --with-capture' + flags,
     cli + 'capture-list ' + id + ' --limit 50' + flags,
     cli + 'capture-get ' + id + ' --request 请求ID' + flags,
-    '等待新请求可用 capture-wait（--url / --method / --status / --search），导出 HAR 用 capture-har --out 文件，结束后 capture-stop。',
-    '需要导出 Cookie 可用 cookies ' + id + ' --domain 域名 --out 文件（支持 --format json|netscape，需环境运行），Cookie 属于敏感凭据。',
+    '等待新请求可用 capture-wait（--url / --method / --status / --search），导出 HAR 用 capture-har --out 文件，仅停止自己创建的抓包，用 capture-stop 环境ID --capture 抓包ID。',
     '本次任务：',
   ].join('\n');
 }

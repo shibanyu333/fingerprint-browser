@@ -29,7 +29,7 @@ function printHelp(json) {
       '--url', '--tab', '--selector', '--text',
       '--capture', '--request', '--limit', '--after', '--before', '--order',
       '--method', '--status', '--type', '--search', '--failed', '--timeout', '--out',
-      '--no-bodies', '--no-websockets', '--max-body', '--max-post-data',
+      '--metadata-only', '--with-capture', '--no-bodies', '--no-websockets', '--max-body', '--max-post-data',
       '--max-entries', '--max-ws-frames', '--max-ws-frame-bytes',
       '--domain', '--format',
     ],
@@ -52,6 +52,7 @@ async function main() {
       method: { type: 'string' }, status: { type: 'string' }, type: { type: 'string' }, search: { type: 'string' },
       timeout: { type: 'string' }, out: { type: 'string' },
       domain: { type: 'string' }, format: { type: 'string' },
+      'metadata-only': { type: 'boolean' }, 'with-capture': { type: 'boolean' },
       failed: { type: 'boolean' }, 'no-bodies': { type: 'boolean' },
       'max-body': { type: 'string' }, 'max-post-data': { type: 'string' },
       'max-entries': { type: 'string' }, 'max-ws-frames': { type: 'string' },
@@ -77,6 +78,8 @@ async function main() {
   if (values.headless && values.headed) throw new Error('--headless 与 --headed 不能同时使用');
   if ((values.headless || values.headed) && command !== 'start') throw new Error('--headless / --headed 仅适用于 start 命令');
 
+  if (values['with-capture'] && command !== 'agent') throw new Error('--with-capture 仅适用于 agent');
+  if (values['metadata-only'] && command !== 'capture-start') throw new Error('--metadata-only 仅适用于 capture-start');
   const port = values.port ?? process.env.PORT ?? '3131';
   if (!/^\d+$/.test(port) || Number(port) < 1 || Number(port) > 65535) {
     throw new Error('端口必须是 1 至 65535 的整数');
