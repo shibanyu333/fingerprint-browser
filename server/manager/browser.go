@@ -135,6 +135,8 @@ func (m *manager) state(r *http.Request, _ obj) (obj, error) {
 		if simple {
 			out = append(out, obj{
 				"user_id":         id,
+				"profileNumber":   p["profileNumber"],
+				"iconColor":       p["iconColor"],
 				"name":            p["name"],
 				"group_id":        p["group"],
 				"remark":          p["notes"],

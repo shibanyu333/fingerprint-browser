@@ -69,12 +69,30 @@ func (m *manager) startNative(p, opts, settings obj, engines rows) (obj, error) 
 	if st, err := os.Lstat(dir); err != nil || !st.IsDir() {
 		return nil, errors.New("环境目录无效")
 	}
-	if on(p["dockIcon"]) && !on(opts["headless"]) {
-		icon, err := m.driver.call("icon", obj{"id": id, "profile": p, "path": path})
+	var icon obj
+	var err error
+	if !on(opts["headless"]) {
+		identity := obj{
+			"id": id, "name": p["name"], "iconColor": p["iconColor"],
+			"profileNumber": p["profileNumber"], "dockIcon": p["dockIcon"],
+		}
+		icon, err = m.driver.call("icon", obj{"profile": identity, "path": path})
 		if err != nil {
 			return nil, err
 		}
 		path = str(icon["path"])
+	}
+	var done chan struct{}
+	if session := str(icon["session"]); session != "" {
+		// Release on pre-spawn failure or process exit, never while Chrome is live.
+		defer func() {
+			release := func() { m.driver.call("releaseIcon", obj{"session": session}) }
+			if done == nil {
+				release()
+			} else {
+				go func() { <-done; release() }()
+			}
+		}()
 	}
 	portFile := filepath.Join(dir, "DevToolsActivePort")
 	if on(p["automation"]) {
@@ -88,7 +106,7 @@ func (m *manager) startNative(p, opts, settings obj, engines rows) (obj, error) 
 		return nil, err
 	}
 	pid := cmd.Process.Pid
-	done := make(chan struct{})
+	done = make(chan struct{})
 	go func() { cmd.Wait(); close(done) }()
 	port := 0
 	if on(p["automation"]) {
@@ -121,18 +139,21 @@ func (m *manager) startNative(p, opts, settings obj, engines rows) (obj, error) 
 		}
 	}
 	rt := obj{
-		"pid":        pid,
-		"cdpPort":    port,
-		"startedAt":  now(),
-		"engineName": engine["name"],
-		"engineId":   engine["id"],
-		"headless":   opts["headless"],
-		"background": opts["background"],
+		"pid":             pid,
+		"iconSession":     icon["session"],
+		"settingsWarning": str(icon["warning"]),
+		"cdpPort":         port,
+		"startedAt":       now(),
+		"engineName":      engine["name"],
+		"engineId":        engine["id"],
+		"headless":        opts["headless"],
+		"background":      opts["background"],
 	}
 	if _, err := m.driver.call("register", obj{"id": id, "runtime": rt}); err != nil {
 		cmd.Process.Signal(syscall.SIGTERM)
 		return nil, err
 	}
 	go func() { <-done; m.driver.call("exited", obj{"id": id, "pid": pid}) }()
+	delete(rt, "iconSession")
 	return merge(rt, obj{"engine": engine["name"], "relayPort": 0, "ipInfo": nil, "fingerprint": obj{}}), nil
 }

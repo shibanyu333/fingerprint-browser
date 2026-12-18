@@ -26,8 +26,21 @@ export function allocateColors(profiles) {
   }
 }
 
-export function iconSvg(color = managerColor) {
+export function profileLabel(number) {
+  return Number.isSafeInteger(number) && number > 0 ? String(number).padStart(2, '0') : '';
+}
+
+export function iconSvg(color = managerColor, number) {
   if (!/^#[0-9a-f]{6}$/i.test(color)) color = managerColor;
+  const label = profileLabel(number);
+  if (label) {
+    const size = Math.min(36, Math.floor(84 / label.length));
+    return `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" width="512" height="512" aria-hidden="true">
+      <rect x="3" y="3" width="58" height="58" rx="15" fill="${color}"/>
+      <path d="M20 17c4-9 19-11 24 0M25 18c3-6 12-6 14 0M31 19l1-2" fill="none" stroke="white" stroke-width="2.1" stroke-linecap="round" opacity=".8"/>
+      <text x="32" y="${37 + size * 0.35}" text-anchor="middle" font-family="Helvetica Neue,Helvetica,Arial,sans-serif" font-size="${size}" font-weight="bold" stroke="white" stroke-width="${size / 34}" fill="white">${label}</text>
+    </svg>`;
+  }
   return `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" width="512" height="512" aria-hidden="true">
     <rect x="3" y="3" width="58" height="58" rx="15" fill="${color}"/>
     <g fill="none" stroke="#fff" stroke-width="3.1" stroke-linecap="round">

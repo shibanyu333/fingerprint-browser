@@ -176,6 +176,9 @@ func openStore(root string) (*store, error) {
 			s.db = merge(s.db, d)
 			s.hash = sha256.Sum256(raw)
 			err = validate(s.db)
+			if err == nil {
+				assignIdentities(s.db)
+			}
 		}
 	}
 	if err != nil {
@@ -229,6 +232,7 @@ func (s *store) update(edit func(obj) error) error {
 	if err = validate(next); err != nil {
 		return err
 	}
+	assignIdentities(next)
 	raw, err = json.MarshalIndent(next, "", "  ")
 	if err != nil {
 		return err

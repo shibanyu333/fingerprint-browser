@@ -134,14 +134,14 @@ async function main() {
   if (command === 'list') {
     const rows = data.data.list;
     if (!rows.length) return console.log('暂无环境');
-    console.log('ID\t状态\t名称');
+    console.log('编号\tID\t状态\t名称');
     for (const row of rows) {
       const status = typeof row.running === 'boolean'
         ? (row.running ? (row.runningHeadless ? '无头运行' : '运行中') : '已关闭')
         : '未知';
       const name = String(row.name).replace(/[\x00-\x1f\x7f]/g, ' ');
       const warning = row.settingsWarning ? `（${row.settingsWarning}）` : '';
-      console.log(`${row.user_id}\t${status}${warning}\t${name}`);
+      console.log(`${String(row.profileNumber ?? '-').padStart(2, '0')}\t${row.user_id}\t${status}${warning}\t${name}`);
     }
   } else if (command === 'trash') {
     if (!data.profiles.length) return console.log('回收站为空');

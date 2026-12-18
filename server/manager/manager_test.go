@@ -3,6 +3,7 @@ package main
 import (
 	"bytes"
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -137,5 +138,50 @@ func TestConcurrentUpdates(t *testing.T) {
 	wg.Wait()
 	if len(list(m.snapshot()["groups"])) != 13 {
 		t.Fatal("lost updates")
+	}
+}
+
+func TestProfileIdentityLifecycle(t *testing.T) {
+	m := fixture(t, "")
+	created := list(request(t, m, "POST", "/api/profiles", `{"count":3}`, 200)["created"])
+	a := dict(created[0])
+	id := str(a["id"])
+	color := a["iconColor"]
+	if num(a["profileNumber"], 0) != 1 || num(dict(created[2])["profileNumber"], 0) != 3 {
+		t.Fatal("unexpected allocation order")
+	}
+	path := "/api/profiles/" + id
+	request(t, m, "PUT", path, `{"name":"changed"}`, 200)
+	// This store-only fixture has no browser process. The real delete route
+	// is covered by test/recovery.test.js against the running Go service.
+	if err := m.update(func(db obj) error {
+		db["deletedProfiles"] = rows{obj{"profile": find(db["profiles"], id), "deletedAt": now()}}
+		db["profiles"] = without(db["profiles"], id)
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	payload, _ := json.Marshal(obj{"profiles": rows{a}})
+	request(t, m, "POST", "/api/import", string(payload), 200)
+	request(t, m, "POST", "/api/trash/"+id+"/restore", "", 200)
+	request(t, m, "POST", path+"/clone", "{}", 200)
+	snapshot := m.snapshot()
+	restored := find(snapshot["profiles"], id)
+	if restored["iconColor"] != color || num(restored["profileNumber"], 0) != 1 || restored["name"] != "changed" {
+		t.Fatal("identity was reassigned")
+	}
+	used := map[string]bool{}
+	for _, v := range list(snapshot["profiles"]) {
+		p := dict(v)
+		for _, key := range []string{"iconColor", "profileNumber"} {
+			val := fmt.Sprint(p[key])
+			if val == "<nil>" || used[val] {
+				t.Fatalf("invalid %s: %s", key, val)
+			}
+			used[val] = true
+		}
+	}
+	if len(used) != 10 {
+		t.Fatal("expected five distinct numbers and colors")
 	}
 }

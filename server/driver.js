@@ -2,7 +2,7 @@
 // The private stdin/stdout transport does not expose a second listening port.
 import { createInterface } from 'node:readline';
 import { ROOT, removeProfileDir, profileDirSize } from './store.js';
-import { dockBrowser } from './dock-browser.js';
+import { dockBrowser, releaseIcon, recoverIcons, drainIcons } from './dock-browser.js';
 import { buildFingerprint, randomSeed, uaPreview, platformOptions, brandOptions, SCREEN_PRESETS, LOCALE_BY_COUNTRY, localeForCountry, applyIpLocale } from './fingerprint.js';
 import { listEngines, installEngine, installState } from './engines.js';
 import { checkProxy, checkDirectIp } from './ipcheck.js';
@@ -89,7 +89,11 @@ function parseProxyLine(line, defType) {
 async function run(op, a) {
   const { id, body = {}, query = {}, profile, proxy } = a;
   switch (op) {
-    case 'init': return { adopted: await adoptOrphans() };
+    case 'init': {
+      const adopted = await adoptOrphans();
+      await recoverIcons(running);
+      return { adopted };
+    }
     case 'options': return { ...options(), nativeDevice: true, metadataCapture: true };
     case 'engines': return { engines: listEngines(), installState };
     case 'install': installEngine(id).catch(() => {}); return { started: true };
@@ -119,7 +123,8 @@ async function run(op, a) {
       if (a.liveOnly) return { live };
       return { live, engines: listEngines(), ua: (a.fps || []).map(fp => fp ? uaPreview(fp) : '') };
     }
-    case 'icon': return { path: await dockBrowser(a.path, id, profile.name, profile.iconColor) };
+    case 'icon': return dockBrowser(a.path, profile);
+    case 'releaseIcon': await releaseIcon(a.session); return {};
     case 'register':
       running.set(id, { ...a.runtime, proc: null });
       return {};
@@ -181,5 +186,6 @@ input.on('line', async line => {
 input.on('close', async () => {
   await Promise.allSettled([...running.keys()].map(id => stopCaptureForProfile(id)));
   await closeAll();
+  await drainIcons();
   process.exit(0);
 });

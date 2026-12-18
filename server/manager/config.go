@@ -111,7 +111,6 @@ func (m *manager) configRoutes(handle router) {
 				if count > 1 {
 					p["name"] = fmt.Sprintf("%s-%02d", first(str(b["name"]), "环境"), i)
 				}
-				p["iconColor"] = nextColor(d)
 				created = append(created, p)
 				d["profiles"] = append(list(d["profiles"]), p)
 			}
@@ -168,24 +167,6 @@ func (m *manager) configRoutes(handle router) {
 	})
 }
 
-func nextColor(d obj) string {
-	used := map[string]bool{}
-	for _, p := range list(d["profiles"]) {
-		used[str(dict(p)["iconColor"])] = true
-	}
-	for _, e := range list(d["deletedProfiles"]) {
-		used[str(dict(dict(e)["profile"])["iconColor"])] = true
-	}
-	for i := 0; ; i++ {
-		// Match the existing list palette. Vary shades within its color families.
-		palette := [...]int{0x6854c4, 0xbd4e28, 0x2874aa, 0xba4679, 0x986a15, 0x484f9f, 0xaa393f, 0x377f96, 0x965397}
-		c := fmt.Sprintf("#%06x", (palette[i%len(palette)]+(i/len(palette))*0x030507)&0xffffff)
-		if !used[c] {
-			return c
-		}
-	}
-}
-
 func (m *manager) applyProfile(p, b obj, random bool) error {
 	for _, k := range strings.Fields("name group tags shop account notes engineId startUrl automation headless dockIcon proxy window deviceMode") {
 		if b[k] != nil {
@@ -240,13 +221,14 @@ func (m *manager) modifyProfile(r *http.Request, b obj) (obj, error) {
 			return nil, nil
 		case strings.HasSuffix(r.URL.Path, "/clone"):
 			p = merge(p, obj{
-				"id":         newID("env"),
-				"name":       str(p["name"]) + "-副本",
-				"dockIcon":   false,
-				"iconColor":  nextColor(d),
-				"createdAt":  now(),
-				"lastRunAt":  0,
-				"lastIpInfo": nil,
+				"id":            newID("env"),
+				"name":          str(p["name"]) + "-副本",
+				"dockIcon":      false,
+				"iconColor":     nil,
+				"profileNumber": nil,
+				"createdAt":     now(),
+				"lastRunAt":     0,
+				"lastIpInfo":    nil,
 			})
 			delete(p, "appliedFingerprint")
 			if err := m.applyProfile(p, nil, true); err != nil {

@@ -87,6 +87,10 @@ test('deleted environments keep their original storage across restart, import an
   assert.equal((await cli('restore', id)).id, id);
   const restored = (await cli('list')).data.list.find((p) => p.user_id === id);
   assert.equal(restored.name, name);
+  assert.equal(restored.profileNumber, profile.profileNumber);
+  assert.equal(restored.iconColor, profile.iconColor);
+  assert.notEqual(imported.profileNumber, restored.profileNumber);
+  assert.notEqual(imported.iconColor, restored.iconColor);
   assert.equal(restored.group_id, 'default');
   assert.equal(await readFile(path.join(dir, 'marker'), 'utf8'), 'original');
   assert.deepEqual((await cli('trash')).profiles, []);

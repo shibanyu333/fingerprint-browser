@@ -1,5 +1,5 @@
 import net from 'node:net';
-import { dockBrowser } from './dock-browser.js';
+import { dockBrowser, releaseIcon } from './dock-browser.js';
 import path from 'node:path';
 import fs from 'node:fs';
 import { spawn, execFile, execFileSync } from 'node:child_process';
@@ -254,6 +254,7 @@ export function isRunning(id) {
     r.relay?.close();
     r.detachStealth?.();
     running.delete(id);
+    releaseIcon(r.iconSession);
     return false;
   }
 }
@@ -296,6 +297,7 @@ async function startProfile(profile, opts) {
   let deferStartUrl = false;
   let headless = false;
   let proc;
+  let icon;
 
   try {
     if (relay) relayPort = await relay.listen();
@@ -355,14 +357,14 @@ async function startProfile(profile, opts) {
       deferStartUrl,
     });
     headless = args.some((arg) => /^--headless(?:=|$)/i.test(arg));
-    const executable = headless || profile.dockIcon !== true
-      ? engine.path
-      : await dockBrowser(engine.path, profile.id, profile.name, profile.iconColor);
+    icon = headless ? { path: engine.path } : await dockBrowser(engine.path, profile);
+    const executable = icon.path;
     const childEnv = { ...process.env };
     if (!native && fp.timezone) childEnv.TZ = fp.timezone;
 
     proc = await withAppleLanguages(engine, fp, async () => {
       const child = spawn(executable, args, { stdio: 'ignore', detached: false, env: childEnv });
+      child.once('exit', () => releaseIcon(icon.session));
       await once(child, 'spawn');
       return child;
     });
@@ -376,6 +378,7 @@ async function startProfile(profile, opts) {
     if (proc.exitCode !== null || proc.signalCode !== null) throw new Error('浏览器进程启动后立即退出');
   } catch (err) {
     relay?.close();
+    if (!proc || proc.exitCode !== null || proc.signalCode !== null) await releaseIcon(icon?.session);
     throw err;
   }
 
@@ -392,7 +395,8 @@ async function startProfile(profile, opts) {
     startedAt: Date.now(),
     ipInfo,
     detachStealth: null,
-    settingsWarning: ipCheckFailed && fp.autoLocale !== false ? '未能检测出口 IP，沿用现有语言、时区和位置' : '',
+    iconSession: icon.session,
+    settingsWarning: icon.warning || (ipCheckFailed && fp.autoLocale !== false ? '未能检测出口 IP，沿用现有语言、时区和位置' : ''),
   };
   running.set(profile.id, state);
 
@@ -471,6 +475,7 @@ async function stopProfile(id) {
   r.relay?.close();
   r.detachStealth?.();
   running.delete(id);
+  await releaseIcon(r.iconSession);
   return { ok: true };
 }
 

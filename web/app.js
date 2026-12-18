@@ -1,4 +1,4 @@
-import { iconSvg, allocateColors } from './identity.js';
+import { iconSvg, allocateColors, profileLabel } from './identity.js';
 import { agentPrompt } from './agent-prompt.js';
 'use strict';
 
@@ -125,7 +125,7 @@ function filteredProfiles() {
   return state.profiles.filter((p) => {
     if (state.group !== 'all' && p.group !== state.group) return false;
     if (!q) return true;
-    return [p.name, p.shop, p.account, p.notes, p.lastIpInfo?.ip, p.proxyLabel]
+    return [p.name, profileLabel(p.profileNumber), p.shop, p.account, p.notes, p.lastIpInfo?.ip, p.proxyLabel]
       .some((v) => String(v || '').toLowerCase().includes(q));
   });
 }
@@ -152,7 +152,7 @@ function renderProfiles() {
   $('#content').innerHTML = `
     ${state.options.nativeDevice ? '' : '<div class="callout">旧版管理端仍在运行。现有环境可继续使用。待环境全部关闭后，退出并重开管理窗口，即可使用 Go 版的本机模式、图标开关和轻量抓包。</div>'}
     <div class="searchbar">
-      <input class="input" id="search" aria-label="搜索环境" placeholder="搜索环境名 / 店铺 / 账号 / IP…" value="${esc(state.search)}">
+      <input class="input" id="search" aria-label="搜索环境" placeholder="搜索编号 / 名称 / 店铺 / 账号 / IP…" value="${esc(state.search)}">
       ${sel.size ? `<select class="input" id="move-group" style="max-width:180px">
         <option value="">移动到分组…</option>
         ${state.groups.map((g) => `<option value="${esc(g.id)}">${esc(g.name)}</option>`).join('')}
@@ -192,7 +192,7 @@ function rowHtml(p) {
   return `<tr data-id="${esc(p.id)}">
     <td><input type="checkbox" class="row-check" aria-label="选择环境：${esc(p.name)}" ${state.selected.has(p.id) ? 'checked' : ''}></td>
     <td>
-      <div class="profile-identity"><span class="profile-icon">${iconSvg(p.iconColor)}</span><div class="name-cell">
+      <div class="profile-identity"><span class="profile-icon" title="环境编号 ${profileLabel(p.profileNumber)}">${iconSvg(p.iconColor, p.profileNumber)}</span><div class="name-cell">
         <b>${esc(p.name)}</b>
         <span class="sub">${esc([p.shop, p.account].filter(Boolean).join(' · ') || p.notes || '—')}</span>
       </div>
@@ -203,8 +203,8 @@ function rowHtml(p) {
       ${ipHtml}
     </td>
     <td>
-      <span class="pill">${p.deviceMode === 'native' ? '本机设备' : esc(platLabel) + ' · ' + esc(fp.brand)}</span>${p.headless ? ' <span class="pill">无头</span>' : ''}
-      <div class="sub">${p.deviceMode === 'native' ? '跟随系统与浏览器' : esc(fp.timezone) + ' · ' + esc(fp.lang) + ' · 种子 ' + esc(fp.seed)}${p.dockIcon ? ' · 独立图标' : ''}</div>
+      <span class="pill">${p.deviceMode === 'native' ? '本机设备' : '自定义 · ' + esc(platLabel) + ' · ' + esc(fp.brand)}</span>${p.headless ? ' <span class="pill">无头</span>' : ''}
+      <div class="sub">${p.deviceMode === 'native' ? '跟随系统与浏览器' : esc(fp.timezone) + ' · ' + esc(fp.lang) + ' · 种子 ' + esc(fp.seed)}${p.dockIcon ? ' · 保留图标' : ''}</div>
     </td>
     <td>
       ${p.running
@@ -385,7 +385,7 @@ function moreMenu(p, btn) {
   modal({
     title: `${p.name}`,
     body: `
-      <div class="callout">环境 ID <code>${esc(p.id)}</code><br>创建于 ${new Date(p.createdAt).toLocaleString('zh-CN')}</div>
+      <div class="callout">环境编号 <b>${profileLabel(p.profileNumber)}</b> · ID <code>${esc(p.id)}</code><br>创建于 ${new Date(p.createdAt).toLocaleString('zh-CN')}</div>
       ${p.automation && p.running ? `<div class="field"><label for="ai-connect">AI 连接命令</label>
         <input class="input" id="ai-connect" readonly value="${esc(connectCommand)}">
         <button class="btn" data-x="copy-connect">复制连接命令</button></div>` : ''}
@@ -572,7 +572,7 @@ function profileModal(p) {
           <option value="native" ${draft.deviceMode === 'native' ? 'selected' : ''}>使用本机设备（轻量）</option>
           <option value="custom" ${draft.deviceMode !== 'native' ? 'selected' : ''}>自定义配置</option>
         </select></div>` : '';
-      if (draft.deviceMode === 'native') return mode + `<div class="callout">使用已安装的系统浏览器，保留真实的硬件、屏幕、语言和时区设置。每个环境有独立的浏览器数据目录，同一台电脑上的环境可能具有相同的设备特征。</div>`;
+      if (draft.deviceMode === 'native') return mode + `<div class="callout">使用已安装的系统浏览器，保留真实的硬件、屏幕、语言和时区设置。每个环境有独立的数据目录，同一台电脑上的环境可能具有相同的设备特征。已保存的浏览器偏好仍可能影响语言等设置。自动化或无头模式可能改变网页可见的信息。</div>`;
       const fp = draft.fingerprint;
       const plat = opt.platforms.find((x) => x.key === fp.platform) || opt.platforms[0];
       const brand = opt.brands.find((x) => x.key === fp.brand) || opt.brands[0];
@@ -581,8 +581,7 @@ function profileModal(p) {
         : opt.timezones;
       return mode + `
         <div class="callout">
-          指纹由<b>种子</b>决定：同一个种子 = 同一台"虚拟电脑"，canvas / WebGL / 音频 / 字体噪声每次都一样。<br>
-          不同环境务必用不同种子 —— 这正是平台用来判定"同一个人"的依据。
+          这里展示的是<b>配置值</b>。自定义系统、品牌和屏幕参数仅影响部分网页接口。不同内核支持的选项不同，种子不能代表一台真实设备。
         </div>
         <div class="row">
           <div class="field"><label>指纹种子</label>
@@ -636,8 +635,7 @@ function profileModal(p) {
           </div>
         </div>
         <div class="hint" style="margin-top:-6px">
-          不开的话 screen.width/height 会直接报你这台 Mac 的真实分辨率 —— 一个自称 Windows 的浏览器
-          报 1470×956，Pixelscan 会直接判定 masking。开启后由浏览器原生接口覆盖，不影响页面布局和窗口大小。
+          此处是网页报告的屏幕尺寸设置。窗口大小可在「高级」中调整。
         </div>`;
     }
 
@@ -651,10 +649,10 @@ function profileModal(p) {
         ${engines.map((e) => `<option value="${esc(e.id)}" ${draft.engineId === e.id ? 'selected' : ''}>${esc(e.name)}</option>`).join('')}
       </select><div class="hint">不同内核支持的设置有差异。指定内核后，打开环境前会检查它是否可用。</div></div>
       ${opt.nativeDevice ? `<div class="field"><label class="check"><input type="checkbox" data-f="dockIcon" ${draft.dockIcon === true ? 'checked' : ''}>
-        为这个环境创建独立 Dock 图标</label>
-        <div class="hint">下次有界面打开时生效。默认直接使用浏览器，不为环境复制应用。无头模式始终不创建图标。</div></div>` : ''}
+        关闭后保留独立应用图标</label>
+        <div class="hint">有界面打开时，Dock 图标显示列表中的编号和颜色。默认随环境关闭清理，勾选后保留应用副本。无头模式无图标。</div></div>` : ''}
       <div class="field"><label class="check"><input type="checkbox" data-f="automation" ${draft.automation ? 'checked' : ''}>
-        开启自动化端口（AI 调用、抓包和浏览器调试，重开环境生效）</label></div>
+        开启自动化端口（AI 调用、抓包和浏览器调试，重开环境生效）</label><div class="hint">网页可能识别到自动化状态。只向可信的本机工具提供连接地址。</div></div>
       <div class="field"><label class="check"><input type="checkbox" data-f="headless" ${draft.headless ? 'checked' : ''}>
         默认以无头模式启动（后台运行，不显示窗口和 Dock 图标）</label>
         <div class="hint">适合自动化脚本或 AI 后台操作；需要人工查看或登录时，可在列表或「⋯」菜单临时选择「有界面」打开。</div></div>
@@ -667,7 +665,7 @@ function profileModal(p) {
           ${['font', 'audio', 'canvas', 'clientrects', 'gpu'].map((k) => `
             <label class="check"><input type="checkbox" data-spoof="${k}" ${fp.disableSpoofing?.includes(k) ? 'checked' : ''}>${k}</label>`).join('')}
         </div>
-        <div class="hint">比如某些网站画布渲染错乱，可以临时关掉 canvas 伪装。关得越多越容易被关联。</div>
+        <div class="hint">比如某些网站画布渲染错乱，可以临时关掉 canvas 伪装。</div>
       </div>
       <div class="field"><label>自定义启动参数</label><input class="input" data-f="fingerprint.customArgs" value="${esc(fp.customArgs || '')}" placeholder="--disable-features=xxx --mute-audio"></div>`}`;
   };
@@ -1063,7 +1061,7 @@ function batchCreateModal() {
   modal({
     title: '批量创建环境',
     body: `
-      <div class="callout">批量创建时<b>每个环境都会分配独立的随机指纹种子</b>，绝不会出现两个一模一样的浏览器。默认使用直连模式（按当前本机 IP 自动配置语言、时区与地理位置），也可以创建后再分别绑定代理。</div>
+      <div class="callout">每个环境都有独立的编号、颜色和浏览器数据目录。本机模式沿用这台电脑的设备参数，多个环境可能报告相同的硬件信息。</div>
       <div class="row">
         <div class="field"><label>名称前缀</label><input class="input" id="bc-name" value="环境" placeholder="US-Amazon"></div>
         <div class="field" style="flex:0 0 120px"><label>数量</label><input class="input" id="bc-count" value="5" type="number" min="1" max="100"></div>
@@ -1294,7 +1292,7 @@ function renderEngines() {
   $('#content').innerHTML = `
     <div class="callout">
       指纹内核是 <b>fingerprint-chromium</b>（基于 ungoogled-chromium，BSD-3 协议）。
-      它在 C++ 源码层改写 canvas / WebGL / 音频 / 字体 / UA / 时区，比浏览器插件那种 JS 补丁难检测得多。
+      自定义模式可使用该内核。本机模式使用已安装的系统浏览器。
     </div>
     <div id="engine-list">${state.engines.map(engineCard).join('')}</div>`;
 
@@ -1310,7 +1308,7 @@ function renderEngines() {
 function engineCard(e) {
   return `<div class="engine-card">
     <div class="grow">
-      <h4>${esc(e.name)} ${e.kind === 'fingerprint' ? '<span class="pill on">指纹内核</span>' : '<span class="pill warn">弱指纹</span>'}</h4>
+      <h4>${esc(e.name)} ${e.kind === 'fingerprint' ? '<span class="pill on">指纹内核</span>' : '<span class="pill warn">系统浏览器</span>'}</h4>
       <div class="sub">${e.version ? `版本 ${esc(e.version)} · ` : ''}${e.installed ? '已安装' : '未安装'}</div>
       ${e.path ? `<div class="mono">${esc(e.path)}</div>` : ''}
     </div>

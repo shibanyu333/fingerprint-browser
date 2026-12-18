@@ -62,10 +62,10 @@ test('manager always launches the installed browser without a manager app clone'
   assert.match(launcher, /--user-data-dir="\$PROJECT\/data\/manager-window"/);
 });
 
-test('legacy launcher creates app bundles only when explicitly requested', async () => {
+test('legacy launcher requests numbered icons only for visible windows', async () => {
   const src = await readFile(path.join(project, 'server/launcher.js'), 'utf8');
   assert.ok(src.includes('./dock-browser.js'));
-  assert.match(src, /headless \|\| profile\.dockIcon !== true\s*\?\s*engine\.path\s*:\s*await\s+dockBrowser\(/);
+  assert.match(src, /icon = headless \? \{ path: engine\.path \} : await dockBrowser\(engine\.path, profile\)/);
 });
 
 test('headless mode works across profile config, REST API, batch launch, legacy API and CLI without creating dock apps', {
@@ -185,4 +185,5 @@ test('headless mode works across profile config, REST API, batch launch, legacy 
 
   // 8. No per-profile dock app bundles were created
   assert.equal(existsSync(path.join(root, 'data', 'dock-apps')), false);
+  assert.equal(existsSync(path.join(root, 'data', '.dock-runtime.noindex')), false);
 });
