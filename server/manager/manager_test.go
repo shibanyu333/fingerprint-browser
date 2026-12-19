@@ -86,7 +86,13 @@ func TestProfileDefaultsAndOptIn(t *testing.T) {
 		t.Fatal("unexpected defaults")
 	}
 	path := "/api/profiles/" + id
-	request(t, m, "PUT", path, `{"dockIcon":true}`, 200)
+	if !followsIP(p) || !followsIP(dict(created[1])) {
+		t.Fatal("batch native profiles should follow IP by default")
+	}
+	request(t, m, "PUT", path, `{"dockIcon":true,"fingerprint":{"autoLocale":false}}`, 200)
+	if followsIP(find(m.snapshot()["profiles"], id)) {
+		t.Fatal("native opt-out lost")
+	}
 	if !on(find(m.snapshot()["profiles"], id)["dockIcon"]) {
 		t.Fatal("manual opt-in lost")
 	}

@@ -4,6 +4,8 @@
 
 AI 后台任务使用 `agent <ID> --json`，已打开的环境会被复用。通过 `tabs <ID> --json` 核对标题、网址和 tabId；需要新页时用 `tab-open <ID> --url <网址> --json`。用 `tab-read`、`tab-click`、`tab-fill` 和显式的 `--tab` 操作目标。用户要看到窗口时使用 `start <ID> --headed`（或 `start <ID>`）打开目标，需要无头模式启动时使用 `start <ID> --headless`。使用 `connect <ID> --json` 获取当前会话的 `cdpUrl` 和 `cdpPort`，完整命令以 `npm run --silent cli --` 开头。获取地址后，用现有 CDP 客户端连接，核对目标标签页再操作。下次启动时端口可能变化。仅在用户要求关闭环境时使用 `stop <ID>`。
 
+默认保留用户当前窗口与选中标签。优先使用后台标签页命令，不调用激活标签、置前、还原窗口或桌面输入。可见窗口中正在显示的目标页只读，交互时用 `tab-open` 在后台打开可安全重访的网址。点击或填写返回 `openedTabId` 时，用该 ID 读取新页。遇到弹窗警告先核对结果，避免重复提交。用 `tab-locale <ID> --tab <tabId> --json` 检查网页语言、时区与可用朗读语音。
+
 开源客户端示例和错误码见 [README](README.md#接入开源浏览器客户端)。
 
 使用 `--help --json` 可以离线读取命令和参数。用户要恢复误删的环境时，先用 `trash --json` 定位原 ID，再用 `restore <ID> --json`。

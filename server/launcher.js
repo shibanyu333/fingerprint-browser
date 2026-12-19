@@ -6,7 +6,7 @@ import { spawn, execFile, execFileSync } from 'node:child_process';
 import { profileDir, PROFILE_DIR } from './store.js';
 import { Relay, normalizeUpstream } from './proxy-relay.js';
 import { resolveEngine } from './engines.js';
-import { uaPreview, applyIpLocale } from './fingerprint.js';
+import { uaPreview, applyIpLocale, nativeLocale } from './fingerprint.js';
 import { checkProxy, checkDirectIp } from './ipcheck.js';
 import { attachPatches } from './cdp-stealth.js';
 import { PhysicalRoute } from './physical-route.js';
@@ -125,7 +125,8 @@ export function buildArgs(profile, engine, ctx) {
 
   if (profile.deviceMode === 'native') {
     if (ctx.physicalRoute) args.push('--force-webrtc-ip-handling-policy=disable_non_proxied_udp');
-    if (profile.startUrl) args.push('--', profile.startUrl);
+    if (ctx.locale) args.push(`--lang=${ctx.locale.lang}`, `--accept-lang=${ctx.locale.acceptLang}`);
+    args.push('--', ctx.deferStartUrl ? 'about:blank' : profile.startUrl || 'about:blank');
     return args;
   }
   if (engine.kind === 'fingerprint') {
@@ -291,7 +292,9 @@ async function startProfile(profile, opts) {
   let relayPort = 0;
   let ipInfo = null;
   let ipCheckFailed = false;
-  let fp = { ...profile.fingerprint };
+  const autoNative = native && profile.fingerprint?.autoLocale === true;
+  let locale = null;
+  let fp = native ? {} : { ...profile.fingerprint };
   let cdpPort = 0;
   let needCdpPatch = false;
   let deferStartUrl = false;
@@ -311,7 +314,7 @@ async function startProfile(profile, opts) {
         }
         ipCheckFailed = true;
       }
-    } else if (!opts.force && !native) {
+    } else if (!opts.force && (!native || autoNative)) {
       try {
         ipInfo = isPhysical
           ? await checkProxy({ type: 'socks5', host: '127.0.0.1', port: relayPort }, 6000)
@@ -321,7 +324,10 @@ async function startProfile(profile, opts) {
       }
     }
 
-    if (ipInfo && !native) {
+    if (autoNative) {
+      locale = nativeLocale(ipInfo);
+      fp = locale || {};
+    } else if (ipInfo && !native) {
       fp = applyIpLocale(fp, ipInfo);
     }
 
@@ -329,7 +335,7 @@ async function startProfile(profile, opts) {
     const needScreenPatch = engine.kind === 'fingerprint' && fp.spoofScreen !== false && fp.screen?.w;
     const needGeoPatch = !native && Boolean(fp.geolocation);
     cdpPort = profile.automation || (!native && engine.kind === 'system') || needScreenPatch || needGeoPatch ? await freePort() : 0;
-    needCdpPatch = Boolean(!native && cdpPort && (engine.kind === 'system' || needScreenPatch || needGeoPatch));
+    needCdpPatch = Boolean(cdpPort && (native ? locale : engine.kind === 'system' || needScreenPatch || needGeoPatch));
     deferStartUrl = Boolean(needCdpPatch && profile.startUrl && profile.startUrl !== 'about:blank');
 
     const grid = { ...db.settings.windowGrid };
@@ -337,17 +343,18 @@ async function startProfile(profile, opts) {
       grid.width = profile.window.width;
       grid.height = profile.window.height;
     }
-    const win = await gridPosition(opts.index || 0, grid);
+    const requestedHeadless = opts.background || (opts.headless ?? Boolean(profile.headless));
+    const win = requestedHeadless
+      ? { x: 0, y: 0, w: grid.width, h: grid.height }
+      : await gridPosition(opts.index || 0, grid);
 
     const dir = profileDir(profile.id);
     fs.mkdirSync(dir, { recursive: true });
     if (!native) syncProfilePreferences(dir, fp);
 
-    const requestedHeadless = typeof opts.headless === 'boolean'
-      ? opts.headless
-      : (opts.background ? true : Boolean(profile.headless));
     const args = buildArgs({ ...profile, fingerprint: fp }, engine, {
       relayPort,
+      locale,
       cdpPort,
       win,
       physicalRoute: isPhysical,
@@ -360,7 +367,7 @@ async function startProfile(profile, opts) {
     icon = headless ? { path: engine.path } : await dockBrowser(engine.path, profile);
     const executable = icon.path;
     const childEnv = { ...process.env };
-    if (!native && fp.timezone) childEnv.TZ = fp.timezone;
+    if (fp.timezone) childEnv.TZ = fp.timezone;
 
     proc = await withAppleLanguages(engine, fp, async () => {
       const child = spawn(executable, args, { stdio: 'ignore', detached: false, env: childEnv });
@@ -396,7 +403,11 @@ async function startProfile(profile, opts) {
     ipInfo,
     detachStealth: null,
     iconSession: icon.session,
-    settingsWarning: icon.warning || (ipCheckFailed && fp.autoLocale !== false ? '未能检测出口 IP，沿用现有语言、时区和位置' : ''),
+    settingsWarning: [
+      icon.warning,
+      autoNative && !locale && '未获得有效出口地区，使用浏览器和系统的区域设置',
+      !native && ipCheckFailed && fp.autoLocale !== false && '未能检测出口 IP，沿用现有语言、时区和位置',
+    ].filter(Boolean).join('；'),
   };
   running.set(profile.id, state);
 
@@ -414,10 +425,10 @@ async function startProfile(profile, opts) {
   });
 
   if (needCdpPatch) {
-    // 系统浏览器要全套补丁，指纹内核只需要补屏幕分辨率
-    const mode = engine.kind === 'system' ? 'full' : 'screen';
+    // Native mode uses an already authorized connection only, without any device scripts.
+    const mode = native ? 'locale' : engine.kind === 'system' ? 'full' : 'screen';
     try {
-      const detach = await attachPatches(cdpPort, fp, uaPreview(fp), mode, deferStartUrl ? profile.startUrl : '');
+      const detach = await attachPatches(cdpPort, fp, native ? '' : uaPreview(fp), mode, deferStartUrl ? profile.startUrl : '');
       if (running.get(profile.id) === state) state.detachStealth = detach;
       else detach();
     } catch (err) {
@@ -431,6 +442,7 @@ async function startProfile(profile, opts) {
     cdpPort,
     relayPort,
     engine: engine.name,
+    settingsWarning: state.settingsWarning,
     headless,
     ipInfo,
     fingerprint: {

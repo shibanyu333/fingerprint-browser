@@ -200,13 +200,21 @@ func (m *manager) check(r *http.Request, b obj) (obj, error) {
 		err = m.update(func(d obj) error {
 			p := find(d["profiles"], id)
 			p["lastIpInfo"] = out["info"]
-			if p["deviceMode"] != "native" && dict(p["fingerprint"])["autoLocale"] != false {
+			if followsIP(p) {
 				p["fingerprint"] = out["fingerprint"]
 			}
 			return nil
 		})
 	}
 	return out, err
+}
+
+func followsIP(p obj) bool {
+	auto := dict(p["fingerprint"])["autoLocale"]
+	if p["deviceMode"] == "native" {
+		return auto == true
+	}
+	return auto != false
 }
 
 func (m *manager) launch(id string, b obj, compat bool) (obj, error) {
@@ -247,7 +255,7 @@ func (m *manager) launch(id string, b obj, compat bool) (obj, error) {
 		"force":         on(b["force"]),
 	}
 	var info obj
-	if p["deviceMode"] == "native" && !physical && px == nil {
+	if p["deviceMode"] == "native" && !followsIP(p) && !physical && px == nil {
 		info, err = m.startNative(p, opts, dict(d["settings"]), list(rt["engines"]))
 	} else {
 		info, err = m.driver.call("launch", obj{"profile": p, "opts": opts, "proxy": px, "settings": d["settings"]})
@@ -263,9 +271,9 @@ func (m *manager) launch(id string, b obj, compat bool) (obj, error) {
 		}
 		if saved["deviceMode"] != "native" {
 			saved["appliedFingerprint"] = info["fingerprint"]
-			if info["ipInfo"] != nil && dict(saved["fingerprint"])["autoLocale"] != false {
-				saved["fingerprint"] = merge(dict(saved["fingerprint"]), dict(info["fingerprint"]))
-			}
+		}
+		if info["ipInfo"] != nil && followsIP(saved) {
+			saved["fingerprint"] = merge(dict(saved["fingerprint"]), dict(info["fingerprint"]))
 		}
 		return nil
 	})

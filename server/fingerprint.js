@@ -76,7 +76,7 @@ export const LOCALE_BY_COUNTRY = {
   SG: { lang: 'en-SG', accept: 'en-SG,en-US,en', tz: 'Asia/Singapore' },
   HK: { lang: 'zh-HK', accept: 'zh-HK,zh-TW,zh,en-US,en', tz: 'Asia/Hong_Kong' },
   TW: { lang: 'zh-TW', accept: 'zh-TW,zh,en-US,en', tz: 'Asia/Taipei' },
-  MO: { lang: 'zh-TW', accept: 'zh-MO,zh-HK,zh-TW,zh,en-US,en', tz: 'Asia/Macau' },
+  MO: { lang: 'zh-MO', accept: 'zh-MO,zh-HK,zh-TW,zh,en-US,en', tz: 'Asia/Macau' },
   CN: { lang: 'zh-CN', accept: 'zh-CN,zh,en-US,en', tz: 'Asia/Shanghai' },
   MY: { lang: 'ms-MY', accept: 'ms-MY,ms,en-MY,en-US,en', tz: 'Asia/Kuala_Lumpur' },
   TH: { lang: 'th-TH', accept: 'th-TH,th,en-US,en', tz: 'Asia/Bangkok' },
@@ -212,6 +212,19 @@ export function localeForCountry(code) {
   } catch {
     return null;
   }
+}
+
+// Only pass browser preferences derived from a fresh lookup to native launches.
+// Never carry over device overrides, coordinates or a previous route's locale.
+export function nativeLocale(info) {
+  const loc = localeForCountry(info?.countryCode);
+  if (!loc) return null;
+  const timezone = info.timezone || loc.tz;
+  if (typeof timezone !== 'string' || !timezone || /^[+-]/.test(timezone)) return null;
+  try {
+    new Intl.DateTimeFormat('en', { timeZone: timezone });
+  } catch { return null; }
+  return { lang: loc.lang, acceptLang: loc.accept, timezone };
 }
 
 export function normalizeGeolocation(input) {

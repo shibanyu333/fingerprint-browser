@@ -70,7 +70,7 @@ async function refresh({ background = false } = {}) {
   if (version !== refreshVersion || (background && !canSyncProfiles())) return;
   const focus = document.activeElement;
   let focusSelector;
-  if (background && focus?.matches('button')) {
+  if (background && document.hasFocus() && focus?.matches('button')) {
     if (focus.id) focusSelector = '#' + CSS.escape(focus.id);
     else if (focus.dataset.act) {
       const rowId = focus.closest('tr')?.dataset.id;
@@ -151,6 +151,7 @@ function renderProfiles() {
 
   $('#content').innerHTML = `
     ${state.options.nativeDevice ? '' : '<div class="callout">旧版管理端仍在运行。现有环境可继续使用。待环境全部关闭后，退出并重开管理窗口，即可使用 Go 版的本机模式、图标开关和轻量抓包。</div>'}
+    ${state.options.nativeDevice && !state.options.nativeLocale ? '<div class="callout">当前管理端尚未支持本机模式的出口地区匹配。待所有环境结束后退出并重开管理端，新建环境即可默认匹配。</div>' : ''}
     <div class="searchbar">
       <input class="input" id="search" aria-label="搜索环境" placeholder="搜索编号 / 名称 / 店铺 / 账号 / IP…" value="${esc(state.search)}">
       ${sel.size ? `<select class="input" id="move-group" style="max-width:180px">
@@ -180,6 +181,9 @@ function rowHtml(p) {
   const fp = p.fingerprint;
   const platLabel = { windows: 'Windows', macos: 'macOS', linux: 'Linux' }[fp.platform] || fp.platform;
 
+  const nativeRegion = state.options.nativeLocale && fp.autoLocale === true
+    ? (fp.lang && fp.timezone && ip ? '上次匹配 · ' + esc(fp.lang) + ' · ' + esc(fp.timezone) : '语言、时区跟随出口 IP')
+    : '跟随系统与浏览器';
   let ipHtml = '<span class="sub">未检测</span>';
   if (ip) {
     const risky = ip.hosting || ip.flaggedProxy;
@@ -204,7 +208,7 @@ function rowHtml(p) {
     </td>
     <td>
       <span class="pill">${p.deviceMode === 'native' ? '本机设备' : '自定义 · ' + esc(platLabel) + ' · ' + esc(fp.brand)}</span>${p.headless ? ' <span class="pill">无头</span>' : ''}
-      <div class="sub">${p.deviceMode === 'native' ? '跟随系统与浏览器' : esc(fp.timezone) + ' · ' + esc(fp.lang) + ' · 种子 ' + esc(fp.seed)}${p.dockIcon ? ' · 保留图标' : ''}</div>
+      <div class="sub">${p.deviceMode === 'native' ? nativeRegion : esc(fp.timezone) + ' · ' + esc(fp.lang) + ' · 种子 ' + esc(fp.seed)}${p.dockIcon ? ' · 保留图标' : ''}</div>
     </td>
     <td>
       ${p.running
@@ -492,8 +496,8 @@ function profileModal(p) {
   const formatRoutePreview = (res) => {
     if (!res?.info) return '';
     const info = res.info;
-    const matchedLang = res.locale?.lang || draft.fingerprint.lang || '';
-    const matchedTz = info.timezone || res.locale?.tz || draft.fingerprint.timezone || '';
+    const matchedLang = res.locale?.lang || (isNew ? '' : draft.fingerprint.lang) || '';
+    const matchedTz = info.timezone || res.locale?.tz || (isNew ? '' : draft.fingerprint.timezone) || '';
     const geo = Number.isFinite(Number(info.latitude)) && Number.isFinite(Number(info.longitude))
       ? ` · 定位 ${Number(info.latitude).toFixed(2)},${Number(info.longitude).toFixed(2)}` : '';
     return `<span class="pill">${esc(info.ip)}</span>
@@ -529,7 +533,7 @@ function profileModal(p) {
       const mode = (!px.mode || px.mode === 'none') ? 'direct' : px.mode;
       return `
         <div class="callout">
-          ${draft.deviceMode === 'native' ? '本机模式保留系统语言、时区和浏览器默认设置。检测网络只显示结果。' : '开启自动匹配后，环境可按出口 IP 设置语言、时区和位置。'}
+          ${draft.deviceMode === 'native' ? (opt.nativeLocale && draft.fingerprint.autoLocale === true ? '每次启动都会重新检测所选线路的出口 IP，匹配网页语言和时区。' : '当前沿用系统与浏览器的区域设置。') : '开启自动匹配后，环境可按出口 IP 设置语言、时区和位置。'}
         </div>
         <div class="field"><label>代理来源</label><select class="input" data-f="proxy.mode">
           <option value="direct" ${mode === 'direct' ? 'selected' : ''}>直连模式（使用本机当前 IP）</option>
@@ -572,7 +576,13 @@ function profileModal(p) {
           <option value="native" ${draft.deviceMode === 'native' ? 'selected' : ''}>使用本机设备（轻量）</option>
           <option value="custom" ${draft.deviceMode !== 'native' ? 'selected' : ''}>自定义配置</option>
         </select></div>` : '';
-      if (draft.deviceMode === 'native') return mode + `<div class="callout">使用已安装的系统浏览器，保留真实的硬件、屏幕、语言和时区设置。每个环境有独立的数据目录，同一台电脑上的环境可能具有相同的设备特征。已保存的浏览器偏好仍可能影响语言等设置。自动化或无头模式可能改变网页可见的信息。</div>`;
+      if (draft.deviceMode === 'native') return mode + `
+        <div class="callout">使用已安装的系统浏览器和本机硬件。每个环境有独立的数据目录。朗读语音由浏览器和系统提供，不会随 IP 安装或替换。</div>
+        ${opt.nativeLocale ? `<div class="field">
+          <label class="check"><input type="checkbox" data-f="fingerprint.autoLocale" ${draft.fingerprint.autoLocale === true ? 'checked' : ''}>
+            启动时按出口 IP 匹配网页语言和时区</label>
+          <div class="hint">启动时向 ip-api.com 和 ipwho.is 查询出口地区。匹配失败时沿用浏览器和系统设置。不会更改定位权限或系统偏好。未开启自动化时，日期格式可能沿用系统设置。</div>
+        </div>` : '<div class="hint">当前管理端仅支持跟随系统。待所有环境结束后重开管理端，即可使用出口地区匹配。</div>'}`;
       const fp = draft.fingerprint;
       const plat = opt.platforms.find((x) => x.key === fp.platform) || opt.platforms[0];
       const brand = opt.brands.find((x) => x.key === fp.brand) || opt.brands[0];
@@ -728,7 +738,7 @@ function profileModal(p) {
             if (['deviceMode', 'proxy.mode', 'fingerprint.platform', 'fingerprint.brand'].includes(path)) {
               if (path === 'deviceMode' && draft.deviceMode === 'native' && draft.engineId?.startsWith('fp-')) draft.engineId = '';
               if (path === 'deviceMode' && draft.deviceMode === 'custom' && !draft.fingerprint.platform) {
-                draft.fingerprint = { platform: 'macos', brand: 'Chrome', lang: navigator.language, timezone: Intl.DateTimeFormat().resolvedOptions().timeZone, acceptLang: navigator.languages.join(','), autoLocale: false };
+                draft.fingerprint = { platform: 'macos', brand: 'Chrome', lang: navigator.language, timezone: Intl.DateTimeFormat().resolvedOptions().timeZone, acceptLang: navigator.languages.join(','), autoLocale: draft.fingerprint.autoLocale !== false };
               }
               if (path === 'proxy.mode') routePreview = null;
               if (path === 'fingerprint.platform') draft.fingerprint.platformVersion = '';
@@ -1081,6 +1091,7 @@ function batchCreateModal() {
         <option value="direct">直连模式（使用本机当前 IP）</option>
         ${state.options.physicalRoute ? '<option value="physical">绕过本机代理（物理网卡直连）</option>' : ''}
       </select></div>
+      ${state.options.nativeLocale ? '<div class="field"><label class="check"><input type="checkbox" id="bc-locale" checked>启动时按出口 IP 匹配网页语言和时区</label></div>' : ''}
       <div class="field"><label class="check"><input type="checkbox" id="bc-headless">默认以无头模式启动（后台无窗口）</label></div>`,
     footer: '<button class="btn" data-close>取消</button><button class="btn primary" data-x="go">创建</button>',
     onMount(root, close) {
@@ -1092,7 +1103,7 @@ function batchCreateModal() {
           headless: $('#bc-headless', root).checked,
           proxy: { mode: $('#bc-mode', root)?.value || 'direct' },
           deviceMode: $('#bc-plat', root).value === 'native' ? 'native' : 'custom',
-          fingerprint: { platform: $('#bc-plat', root).value || undefined },
+          fingerprint: { platform: $('#bc-plat', root).value || undefined, autoLocale: $('#bc-locale', root)?.checked },
         };
         try {
           const r = await api('/profiles', { method: 'POST', body });

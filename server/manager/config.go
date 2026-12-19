@@ -184,7 +184,10 @@ func (m *manager) applyProfile(p, b obj, random bool) error {
 			return errors.New("本机模式需要系统浏览器")
 		}
 		if p["fingerprint"] == nil {
-			p["fingerprint"] = obj{"autoLocale": false, "spoofScreen": false}
+			p["fingerprint"] = obj{"autoLocale": true, "spoofScreen": false}
+		}
+		if auto, ok := dict(b["fingerprint"])["autoLocale"].(bool); ok {
+			dict(p["fingerprint"])["autoLocale"] = auto
 		}
 	} else if b["fingerprint"] != nil || random || p["fingerprint"] == nil {
 		fp := merge(dict(p["fingerprint"]), dict(b["fingerprint"]))

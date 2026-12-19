@@ -7,7 +7,7 @@ import path from 'node:path';
 import { spawn } from 'node:child_process';
 import { once } from 'node:events';
 import WebSocket from 'ws';
-import { buildFingerprint, localeForCountry, applyIpLocale, uaPreview } from '../server/fingerprint.js';
+import { buildFingerprint, nativeLocale, localeForCountry, applyIpLocale, uaPreview } from '../server/fingerprint.js';
 import { parseScutilProxy } from '../server/ipcheck.js';
 import { buildArgs, syncProfilePreferences } from '../server/launcher.js';
 import { attachPatches } from '../server/cdp-stealth.js';
@@ -30,6 +30,21 @@ test('localeForCountry resolves curated countries, CLDR global fallbacks, and re
   assert.equal(localeForCountry(''), null);
   assert.equal(localeForCountry('ZZ'), null);
   assert.equal(localeForCountry('123'), null);
+});
+
+test('native locale uses a valid route without passing through hardware or opening a debug port', () => {
+  assert.equal(nativeLocale(null), null);
+  assert.equal(nativeLocale({ countryCode: 'ZZ' }), null);
+  assert.equal(nativeLocale({ countryCode: 'JP', timezone: '/tmp/bad' }), null);
+  const locale = nativeLocale({ countryCode: 'US', timezone: 'America/Los_Angeles', latitude: 34 });
+  assert.deepEqual(locale, { lang: 'en-US', acceptLang: 'en-US,en', timezone: 'America/Los_Angeles' });
+  const profile = { id: 'env_native', deviceMode: 'native', fingerprint: buildFingerprint() };
+  const ctx = { locale, win: { x: 0, y: 0, w: 800, h: 600 } };
+  const args = buildArgs(profile, { kind: 'system' }, ctx);
+  assert.ok(args.includes('--lang=en-US'));
+  assert.ok(args.includes('--accept-lang=en-US,en'));
+  assert.doesNotMatch(args.join(' '), /--(remote-debugging|user-agent|fingerprint|disable-blink)/);
+  assert.doesNotMatch(buildArgs(profile, { kind: 'system' }, { ...ctx, locale: null }).join(' '), /--(accept-)?lang=/);
 });
 
 test('applyIpLocale updates language and timezone when autoLocale is enabled and respects opt-out', () => {

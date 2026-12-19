@@ -138,7 +138,7 @@ export async function browserWsUrl(port, tries = 60) {
 /**
  * 连上浏览器，对初始页面及每个新开的页面下发补丁。返回一个断开函数。
  * 当传入 initialUrl 时，会在首个页面完成语言/时区/分辨率覆盖后再跳转，避免首屏抢跑泄露真实系统语言。
- * @param {'screen'|'full'} mode
+ * @param {'screen'|'full'|'locale'} mode
  */
 export async function attachPatches(port, fp, uaString, mode = 'screen', initialUrl = '') {
   const wsUrl = await browserWsUrl(port);
@@ -218,10 +218,12 @@ export async function attachPatches(port, fp, uaString, mode = 'screen', initial
       }, sid);
     }
 
-    if (mode === 'full') {
+    if (mode === 'full' || mode === 'locale') {
       send('Page.enable', {}, sid);
       if (fp.timezone) send('Emulation.setTimezoneOverride', { timezoneId: fp.timezone }, sid);
       if (fp.lang) send('Emulation.setLocaleOverride', { locale: fp.lang }, sid);
+    }
+    if (mode === 'full') {
       send('Emulation.setUserAgentOverride', {
         userAgent: uaString,
         acceptLanguage: cleanLangList(fp.acceptLang, fp.lang).join(','),
@@ -233,7 +235,7 @@ export async function attachPatches(port, fp, uaString, mode = 'screen', initial
     let lastId = send('Runtime.runIfWaitingForDebugger', {}, sid);
     if (type === 'page' && initialUrl && !initialNavigated) {
       initialNavigated = true;
-      if (mode !== 'full') send('Page.enable', {}, sid);
+      if (mode === 'screen') send('Page.enable', {}, sid);
       lastId = send('Page.navigate', { url: initialUrl }, sid);
     }
     if (type === 'page' && !readyAckId) {

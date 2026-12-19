@@ -3,7 +3,7 @@
 import { createInterface } from 'node:readline';
 import { ROOT, removeProfileDir, profileDirSize } from './store.js';
 import { dockBrowser, releaseIcon, recoverIcons, drainIcons } from './dock-browser.js';
-import { buildFingerprint, randomSeed, uaPreview, platformOptions, brandOptions, SCREEN_PRESETS, LOCALE_BY_COUNTRY, localeForCountry, applyIpLocale } from './fingerprint.js';
+import { buildFingerprint, randomSeed, uaPreview, platformOptions, brandOptions, SCREEN_PRESETS, LOCALE_BY_COUNTRY, localeForCountry, nativeLocale, applyIpLocale } from './fingerprint.js';
 import { listEngines, installEngine, installState } from './engines.js';
 import { checkProxy, checkDirectIp } from './ipcheck.js';
 import { browserWsUrl } from './cdp-stealth.js';
@@ -28,6 +28,7 @@ function options() {
   return {
     projectDir: ROOT,
     backgroundAgents: true,
+    nativeLocale: true,
     physicalRoute: process.platform === 'darwin',
     platforms: platformOptions(),
     brands: brandOptions(),
@@ -114,8 +115,11 @@ async function run(op, a) {
       const info = proxy ? await checkProxy(proxy) : a.physical
         ? await checkPhysicalIp(running.get(id)?.relayPort || 0) : await checkDirectIp(10000);
       const fp = profile?.fingerprint;
-      return { info, locale: localeForCountry(info.countryCode),
-        fingerprint: fp && profile.deviceMode !== 'native' ? applyIpLocale(fp, info) : fp };
+      const locale = localeForCountry(info.countryCode);
+      if (profile?.deviceMode === 'native') {
+        return { info, locale, fingerprint: fp.autoLocale ? { ...fp, ...nativeLocale(info) } : fp };
+      }
+      return { info, locale, fingerprint: fp ? applyIpLocale(fp, info) : fp };
     }
     case 'runtime': {
       const live = Object.create(null);
@@ -144,7 +148,7 @@ async function run(op, a) {
       const port = runtimeInfo(id)?.cdpPort;
       if (!port || !await browserWsUrl(port, 12) || runtimeInfo(id)?.cdpPort !== port)
         throw Object.assign(new Error('浏览器连接尚未就绪，请稍后重试'), { status: 503 });
-      return { profileId: id, cdpPort: port, cdpUrl: 'http://127.0.0.1:' + port };
+      return { profileId: id, headless: runtimeInfo(id).headless, cdpPort: port, cdpUrl: 'http://127.0.0.1:' + port };
     }
     case 'cookies': {
       const port = runtimeInfo(id)?.cdpPort;
