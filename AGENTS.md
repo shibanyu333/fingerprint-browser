@@ -8,6 +8,10 @@ AI 后台任务使用 `agent <ID> --json`，已打开的环境会被复用。通
 
 开源客户端示例和错误码见 [README](README.md#接入开源浏览器客户端)。
 
+已配置 `fingerprint-browser` MCP 时，可以用 `fp_profiles` 核对环境，`fp_agent` 连接，`fp_tabs` 确认页面。工具按 `profileId` 和 `tabId` 定位，使用本项目的 CSS 选择器。优先用 `fp_read_tabs` 并行读取不同标签，`fp_batch` 串行执行同一标签的已知动作。用 `fp_tab_close` 回收本次创建的临时后台页。若返回 `snapshotError`，保留操作结果，仅重试读取。
+
+诊断网络时，给 `fp_agent` 传 `withCapture:true`，记录 `capture.captureId` 和 `owned`。按钮触发的请求可用 `fp_tab_click` 带 `waitForRequest:{captureId,url,method}`，工具会从点击前记录的序号开始查找。超时先用 `fp_capture_list` 核对已完成的请求。仅停止归属自己的抓包，详见 [MCP 调用说明](README.md#通过-mcp-调用后台标签和网络诊断)。
+
 使用 `--help --json` 可以离线读取命令和参数。用户要恢复误删的环境时，先用 `trash --json` 定位原 ID，再用 `restore <ID> --json`。
 
 需要查看网页网络请求（抓包）时，先确保环境已运行并有调试端口（先在高级设置中开启自动化，已运行的环境需重开），然后：

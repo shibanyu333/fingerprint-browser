@@ -6,9 +6,11 @@ export const tabCommands = {
   agent: '连接本环境；若尚未打开则在后台启动，可加 --with-capture 开始轻量抓包',
   tabs: '列出本环境的网页和 tabId',
   'tab-open': '在本环境新建后台标签页（--url 网址）',
-  'tab-read': '读取指定页面的文本和可操作元素（--tab ID）',
+  'tab-read': '读取指定页面（--tab ID，可选 --selector CSS --match 名称 --interactive-only --max-chars 数量）',
+  'tab-read-many': '并行读取本环境 1–8 个标签（--tab ID1,ID2，可选 --selector CSS --match 名称）',
   'tab-locale': '读取网页语言、时区与朗读语音支持情况（--tab ID）',
-  'tab-click': '在指定页面点击（--tab ID --selector CSS）',
+  'tab-click': '在指定页面点击（--tab ID --selector CSS，可选 --motion smooth --snapshot）',
+  'tab-hover': '后台悬停（--tab ID --selector CSS，可选 --motion smooth --snapshot）',
   'tab-fill': '在指定页面填写输入框（--tab ID --selector CSS --text 值）',
 };
 
@@ -59,19 +61,40 @@ async function readLocale() {
 }
 
 // Serialized into the target page. Never use desktop input or activate a tab.
-function pageAction(command, selector, text, headless) {
+function pageAction(command, selector, text, headless, options) {
   if (command === 'tab-read') {
-    const elements = [...document.querySelectorAll('a[href],button,input:not([type=hidden]),textarea,select,[role=button],[contenteditable=true]')]
-      .filter(el => el.getClientRects().length).slice(0, 80).map(el => {
-        const parts = [];
-        for (let node = el; node && node !== document.body; node = node.parentElement) {
-          if (node.id) { parts.unshift('#' + CSS.escape(node.id)); break; }
-          const peers = [...node.parentElement.children].filter(p => p.localName === node.localName);
-          parts.unshift(node.localName + (peers.length > 1 ? ':nth-of-type(' + (peers.indexOf(node) + 1) + ')' : ''));
+    const root = selector ? document.querySelector(selector) : document.body;
+    if (!root && !selector) return { visibility: document.visibilityState, title: document.title, url: location.href, text: '', elements: [], loading: true };
+    if (!root) throw new Error('读取范围不存在，请核对选择器或等待页面加载');
+    const controls = 'a[href],button,input:not([type=hidden]),textarea,select,[role=button],[contenteditable=true]';
+    const needle = options.match?.trim().toLowerCase();
+    const elements = [];
+    let truncated = false;
+    function collect(el) {
+      if (!el.getClientRects().length) return;
+      const label = (el.getAttribute('aria-label') || el.labels?.[0]?.innerText || el.innerText ||
+        el.placeholder || el.name || el.title || '').trim().replace(/\s+/g, ' ').slice(0, 120);
+      if (needle && !label.toLowerCase().includes(needle)) return;
+      if (elements.length >= 80) { truncated = true; return; }
+      const parts = [];
+      for (let node = el; node && node !== document.body; node = node.parentElement) {
+        if (node.id) { parts.unshift('#' + CSS.escape(node.id)); break; }
+        let index = 1;
+        for (let prev = node.previousElementSibling; prev; prev = prev.previousElementSibling) {
+          if (prev.localName === node.localName) index++;
         }
-        return { selector: parts.join(' > '), label: (el.getAttribute('aria-label') || el.labels?.[0]?.innerText || el.innerText || el.placeholder || el.name || '').trim().slice(0, 120) };
-      });
-    return { visibility: document.visibilityState, title: document.title, url: location.href, text: (document.body?.innerText || '').slice(0, 16000), elements };
+        parts.unshift(node.localName + ':nth-of-type(' + index + ')');
+      }
+      elements.push({ selector: parts.join(' > '), label });
+    }
+    if (root.matches(controls)) collect(root);
+    for (const el of root.querySelectorAll(controls)) {
+      collect(el);
+      if (truncated) break;
+    }
+    const body = options.interactiveOnly || needle ? '' : root.innerText || '';
+    return { visibility: document.visibilityState, title: document.title, url: location.href,
+      text: body.slice(0, options.maxChars), elements, truncated: truncated || body.length > options.maxChars };
   }
   if (!headless && !document.hidden) throw new Error('目标页正在显示，已保留原页面。请用 tab-open 打开后台副本后操作');
   const hits = document.querySelectorAll(selector);
@@ -96,7 +119,12 @@ function pageAction(command, selector, text, headless) {
   }
   function onClick(event) {
     const link = event.target.closest?.('a[href],area[href]');
-    if (!link || link.hasAttribute('download') || event.defaultPrevented) return;
+    if (!link || event.defaultPrevented) return;
+    if (link.hasAttribute('download') || !['http:', 'https:'].includes(link.protocol)) {
+      event.preventDefault();
+      blocked = true;
+      return;
+    }
     if (!opensElsewhere(link.getAttribute('target') ?? document.querySelector('base[target]')?.target)) return;
     event.preventDefault();
     queue(link.href);
@@ -134,7 +162,64 @@ function pageAction(command, selector, text, headless) {
   }
 
   function interact() {
-    if (command === 'tab-click') { el.click(); return { clicked: true }; }
+    if (command === 'tab-click' || command === 'tab-hover') {
+      el.scrollIntoView({ block: 'nearest', inline: 'nearest', behavior: 'instant' });
+      const box = el.getBoundingClientRect();
+      const width = Math.min(innerWidth, box.right) - Math.max(0, box.left);
+      const height = Math.min(innerHeight, box.bottom) - Math.max(0, box.top);
+      const x = Math.max(0, box.left) + width / 2;
+      const y = Math.max(0, box.top) + height / 2;
+      const hit = (cx, cy) => el.isConnected && el.contains(document.elementFromPoint(cx, cy));
+      if (width <= 0 || height <= 0 || !hit(x, y)) throw new Error('元素不可见或被遮挡，请重新读取');
+      const smooth = options.motion === 'smooth';
+      function fire(type, cx = x, cy = y) {
+        const pointer = type.startsWith('pointer') || type === 'click';
+        const EventClass = pointer ? PointerEvent : MouseEvent;
+        el.dispatchEvent(new EventClass(type, {
+          bubbles: type !== 'mouseenter', composed: true, cancelable: true, view: window,
+          clientX: cx, clientY: cy, pointerId: 1, pointerType: 'mouse', isPrimary: true,
+          button: type === 'pointermove' ? -1 : 0, buttons: type.endsWith('down') ? 1 : 0,
+          detail: type === 'click' || type.endsWith('down') || type.endsWith('up') ? 1 : 0,
+        }));
+      }
+      let moves = 0;
+      if (smooth || command === 'tab-hover') {
+        const horizontal = width >= height;
+        const distance = smooth ? Math.min(36, Math.max(width, height) * 0.4) : 0;
+        const steps = Math.ceil(distance / 4);
+        const bend = Math.min(2, distance / 12, Math.min(width, height) / 4);
+        for (let i = 0; i <= steps; i++) {
+          const t = steps ? i / steps : 1;
+          const along = distance * (t ** 3 * (10 + t * (-15 + 6 * t)) - 1);
+          const across = i === steps ? 0 : Math.sin(Math.PI * t) * (bend + (Math.random() - 0.5) * Math.min(0.7, bend));
+          const cx = x + (horizontal ? along : across);
+          const cy = y + (horizontal ? across : along);
+          if (!hit(cx, cy)) continue;
+          if (!moves) {
+            fire('pointerover', cx, cy);
+            fire('mouseover', cx, cy);
+            fire('mouseenter', cx, cy);
+          }
+          fire('pointermove', cx, cy);
+          fire('mousemove', cx, cy);
+          moves++;
+          if (blocked || newUrl) break;
+        }
+      }
+      if (command === 'tab-hover') return { hovered: true, moves };
+      const available = () => !blocked && !newUrl && hit(x, y) && !el.matches(':disabled,[aria-disabled=true]');
+      if (smooth && available()) {
+        fire('pointerdown');
+        fire('mousedown');
+        el.focus?.({ preventScroll: true });
+        fire('pointerup');
+        fire('mouseup');
+      }
+      if (!available()) return { clicked: false, moves, warning: '目标已变化，请先核对页面结果' };
+      if (smooth) fire('click');
+      else el.click();
+      return { clicked: true, moves };
+    }
     if (el.readOnly) throw new Error('输入框只读');
     if (el.isContentEditable) el.textContent = text;
     else {
@@ -154,7 +239,29 @@ async function getJson(url) {
   return response.json();
 }
 
+function readOptions(values) {
+  const maxChars = Number(values.maxChars ?? values['max-chars'] ?? 16000);
+  if (!Number.isInteger(maxChars) || maxChars < 1 || maxChars > 50000) throw new Error('maxChars 范围为 1–50000');
+  if (values.match !== undefined && !values.match.trim()) throw new Error('match 需要控件名称关键词');
+  return { maxChars, match: values.match, interactiveOnly: values.interactiveOnly ?? values['interactive-only'] };
+}
+
+async function evaluatePage(target, command, values, headless) {
+  const options = command === 'tab-read' ? readOptions(values) : { motion: values.motion };
+  const args = [command, values.selector ?? '', values.text ?? '', headless === true, options];
+  const result = await rpc(target.webSocketDebuggerUrl, 'Runtime.evaluate', {
+    expression: '(' + pageAction.toString() + ')(...' + JSON.stringify(args) + ')', returnByValue: true,
+  });
+  if (result.exceptionDetails) throw new Error(result.exceptionDetails.exception?.description?.split('\n')[0] || result.exceptionDetails.text);
+  return { tabId: target.id, ...result.result.value };
+}
+
 export async function backgroundCommand(command, id, values, request) {
+  if (values.motion !== undefined && (values.motion !== 'smooth' || !['tab-click','tab-hover'].includes(command))) {
+    throw new Error('仅 tab-click 和 tab-hover 支持 --motion smooth');
+  }
+  const snapshot = values.snapshot === true ? { ...readOptions(values), selector: values.scope } : values.snapshot;
+  if (snapshot) readOptions(snapshot);
   const endpoint = '/api/profiles/' + id;
   if (values['with-capture'] && !(await request('/api/options')).metadataCapture) {
     throw new Error('当前管理端不支持轻量抓包，请在环境关闭后重启管理端');
@@ -187,16 +294,65 @@ export async function backgroundCommand(command, id, values, request) {
   }
   async function openBackground(raw) {
     const url = new URL(raw);
-    if (!['https:', 'http:'].includes(url.protocol) && url.href !== 'about:blank') throw new Error('请输入 HTTP 或 HTTPS 网址');
+    if (url.username || url.password || (!['https:', 'http:'].includes(url.protocol) && url.href !== 'about:blank')) throw new Error('请输入不含账号密码的 HTTP 或 HTTPS 网址');
     const version = await getJson(base + '/json/version');
     const { targetId } = await rpc(version.webSocketDebuggerUrl, 'Target.createTarget', { url: url.href, background: true });
     return targetId;
   }
-  if (command === 'tab-open') return { tabId: await openBackground(values.url || 'about:blank') };
-  const pages = (await getJson(base + '/json/list')).filter(p => p.type === 'page' && !p.url.startsWith('devtools:'));
+  const listPages = async () => (await getJson(base + '/json/list')).filter(p => p.type === 'page' && !p.url.startsWith('devtools:'));
+  async function observe(result, opening = false) {
+    if (!snapshot) return result;
+    const tabId = result.openedTabId || result.tabId;
+    const deadline = Date.now() + 4000;
+    for (;;) {
+      try {
+        const page = (await listPages()).find(p => p.id === tabId);
+        if (!page || (opening && (!page.url || page.url === 'about:blank'))) throw new Error('等待页面加载');
+        const view = await evaluatePage(page, 'tab-read', snapshot);
+        if (view.loading || (opening && view.url === 'about:blank')) throw new Error('等待页面加载');
+        return { ...result, snapshot: view };
+      } catch (error) {
+        if (Date.now() >= deadline || /not a valid selector|SyntaxError/i.test(error.message)) {
+          return { ...result, snapshotError: error.message, nextAction: 'tab-read' };
+        }
+        await delay(100);
+      }
+    }
+  }
+  if (command === 'tab-open') {
+    const url = values.url || 'about:blank';
+    return observe({ tabId: await openBackground(url) }, url !== 'about:blank');
+  }
+  const pages = await listPages();
   if (command === 'tabs') return { tabs: pages.map(p => ({ tabId: p.id, title: p.title, url: p.url })) };
+  if (command === 'tab-read-many') {
+    const reads = values.reads ?? (values.tab || '').split(',').map(tab => ({ ...values, tab: tab.trim() }));
+    if (!reads.length || reads.length > 8 || reads.some(r => !r.tab) || new Set(reads.map(r => r.tab)).size !== reads.length) {
+      throw new Error('需要 1–8 个不同的标签页 ID');
+    }
+    const results = await Promise.all(reads.map(async read => {
+      const target = pages.find(p => p.id === read.tab);
+      try {
+        if (!target) throw new Error('标签页不属于本环境或已关闭');
+        const view = await evaluatePage(target, 'tab-read', { ...read, maxChars: read.maxChars ?? read['max-chars'] ?? 4000 });
+        return { ok: true, ...view };
+      } catch (error) {
+        return { tabId: read.tab, ok: false, error: error.message };
+      }
+    }));
+    const failed = results.filter(r => !r.ok).length;
+    return { succeeded: results.length - failed, failed, results };
+  }
   const target = pages.find(p => p.id === values.tab);
   if (!target) throw new Error('请用 tabs 核对本环境当前的标签页 ID，再传 --tab ID');
+  if (command === 'close-owned-tab') {
+    const state = await rpc(target.webSocketDebuggerUrl, 'Runtime.evaluate', { expression: 'document.hidden', returnByValue: true });
+    if (state.result?.value !== true) throw new Error('目标页正在显示，已保留标签');
+    const browser = await getJson(base + '/json/version');
+    const closed = await rpc(browser.webSocketDebuggerUrl, 'Target.closeTarget', { targetId: target.id });
+    if (!closed.success) throw new Error('关闭失败，请核对标签状态');
+    return { closed: target.id };
+  }
   if (command === 'tab-locale') {
     const result = await rpc(target.webSocketDebuggerUrl, 'Runtime.evaluate', {
       expression: '(' + readLocale.toString() + ')()', returnByValue: true, awaitPromise: true,
@@ -212,13 +368,10 @@ export async function backgroundCommand(command, id, values, request) {
     const list = await request('/api/v1/user/list');
     headless = list.data.list.find(p => p.user_id === id)?.runningHeadless;
   }
-  const args = [command, values.selector ?? '', values.text ?? '', headless === true].map(v => JSON.stringify(v)).join(',');
-  const result = await rpc(target.webSocketDebuggerUrl, 'Runtime.evaluate', { expression: '(' + pageAction.toString() + ')(' + args + ')', returnByValue: true });
-  if (result.exceptionDetails) throw new Error(result.exceptionDetails.exception?.description?.split('\n')[0] || result.exceptionDetails.text);
-  const { newUrl, ...action } = result.result.value;
+  const { newUrl, ...action } = await evaluatePage(target, command, values, headless);
   if (newUrl) {
     try { action.openedTabId = await openBackground(newUrl); }
     catch { action.warning = '原操作已执行，但未能打开后台新页。请核对结果，勿重复提交'; }
   }
-  return { tabId: target.id, ...action };
+  return observe(action, !!action.openedTabId);
 }

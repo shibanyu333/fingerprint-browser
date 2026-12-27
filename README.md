@@ -141,6 +141,22 @@ npm run --silent cli -- connect env_xxx --json
 
 使用 `--json` 时，失败信息以 JSON 写入标准错误并返回退出码 1。`connect` 的 HTTP 状态码区分未开启自动化（403）、环境不存在（404）、环境未运行或需重开（409）、端口尚未就绪（503）。
 
+### 通过 MCP 调用后台标签和网络诊断
+
+在项目目录执行 `npm ci` 后，用以下命令将本机 stdio 服务注册到 Codex。其他客户端可直接运行 `node bin/mcp.js`，管理端默认在本机 3131 端口，可通过 `FPB_PORT` 指定端口。
+
+```bash
+codex mcp add fingerprint-browser -- node "$PWD/bin/mcp.js"
+codex mcp get fingerprint-browser
+```
+
+1. 用 `fp_profiles` 按名称筛选，确认 `profileId`。调用 `fp_agent` 后用 `fp_tabs` 核对标签。需要抓包时给 `fp_agent` 传 `withCapture:true`，记录 `capture.captureId`。该环境的所有页面都会纳入抓包。
+2. 用 `fp_tab_open` 后台打开，或用 `fp_tab_read` 读取已有标签。`selector` 限制范围，`match` 匹配控件名称，`interactiveOnly:true` 省略正文。打开、点击、悬停和填写可带 `snapshot:true` 或 `snapshot:{selector:"form",match:"保存"}`。若出现 `snapshotError`，仅重试读取。
+3. `fp_tab_click` 和 `fp_tab_hover` 支持 `motion:"smooth"`。用 `fp_tab_fill` 填写单个字段。`fp_batch` 在一个标签内依次执行 1–20 个 fill、hover、click 或 read 步骤。遇到警告或打开新标签时先检查回执。`fp_read_tabs` 的 `reads` 接受同一环境的 1–8 个不同 tabId 和各自的读取选项，按输入顺序逐项返回。用 `fp_tab_close` 关闭该会话创建的临时后台页。
+4. 若按钮触发 API 请求，给 `fp_tab_click` 加上 `waitForRequest`，填写当前 `captureId`、URL 片段、可选 method、status 和 timeout 秒数。工具点击前记下序号，返回同一标签此后第一条匹配的已完成请求摘要。多个相同请求并发时要核对结果。超时后用 `fp_capture_list` 携带回执中的 `after` 检查，避免重复点击。
+5. `fp_capture_status` 查状态，`fp_capture_list` 按序号升序筛选并用 `after:nextSeq` 翻页，`fp_capture_get` 查单条摘要，`fp_capture_wait` 等待新请求或指定序号后的请求。MCP 返回路径、状态、耗时和字节数等摘要，省略查询参数、请求头和正文。路径本身可能含有敏感信息。完整模式的详细内容可通过已有 CLI 按需查看。
+6. `fp_capture_stop` 只停止本 MCP 会话创建的抓包。已有任务返回 `reused:true`，请保留原任务。轻量记录通过 `fp_capture_har` 导出至本机 `data/exports/`，返回路径与条数。重连后可用 CLI 按已确认归属的抓包 ID 停止原任务。
+
 ### 后台操作和每个环境的提示词
 
 环境列表的「复制 AI 提示词」包含本机项目路径、管理端口、环境 ID 和标签页命令。把提示词与具体任务一起发给本机 AI。尚未开启自动化的环境可在复制时选择「开启自动化并复制」。
@@ -150,9 +166,10 @@ npm run --silent cli -- agent env_xxx --json
 npm run --silent cli -- tabs env_xxx --json
 npm run --silent cli -- tab-open env_xxx --url https://example.org --json
 npm run --silent cli -- tab-read env_xxx --tab TAB_ID --json
+npm run --silent cli -- tab-read-many env_xxx --tab TAB_ID1,TAB_ID2 --match 保存 --json
 npm run --silent cli -- tab-locale env_xxx --tab TAB_ID --json
 npm run --silent cli -- tab-fill env_xxx --tab TAB_ID --selector '#search' --text '查询内容'
-npm run --silent cli -- tab-click env_xxx --tab TAB_ID --selector '#submit'
+npm run --silent cli -- tab-click env_xxx --tab TAB_ID --selector '#submit' --motion smooth --snapshot --scope '#result' --json
 ```
 
 `agent` 会复用现有窗口。环境未运行时，它使用同一份 Cookie 和已保存的代理设置启动无头浏览器。后台新建页返回自己的 tabId，读取、点击和填写按这个 ID 定位。需要人手操作的页面可通过正常的「打开」或「有界面」启动可见窗口。该交互参考了 [Agent Tab Bridge](https://github.com/shibanyu333/agent-tab-bridge) 的后台标签页设计。

@@ -2,6 +2,7 @@
 import { backgroundCommand, tabCommands } from './background-tabs.js';
 import { captureCommands, captureCommand } from './capture-cli.js';
 import { cookieCommands, cookieCommand } from './cookies-cli.js';
+import { managerRequest } from './manager-api.js';
 import { parseArgs } from 'node:util';
 import { isProfileId } from '../server/store.js';
 
@@ -26,7 +27,7 @@ function printHelp(json) {
     commands: entries,
     options: [
       '--port', '--json', '--help', '--headless', '--headed',
-      '--url', '--tab', '--selector', '--text',
+      '--url', '--tab', '--selector', '--text', '--motion', '--snapshot', '--scope', '--match', '--interactive-only', '--max-chars',
       '--capture', '--request', '--limit', '--after', '--before', '--order',
       '--method', '--status', '--type', '--search', '--failed', '--timeout', '--out',
       '--metadata-only', '--with-capture', '--no-bodies', '--no-websockets', '--max-body', '--max-post-data',
@@ -47,6 +48,8 @@ async function main() {
     allowPositionals: true,
     options: {
       tab: { type: 'string' }, url: { type: 'string' }, selector: { type: 'string' }, text: { type: 'string' },
+      motion: { type: 'string' }, snapshot: { type: 'boolean' }, scope: { type: 'string' },
+      match: { type: 'string' }, 'interactive-only': { type: 'boolean' }, 'max-chars': { type: 'string' },
       capture: { type: 'string' }, request: { type: 'string' },
       limit: { type: 'string' }, after: { type: 'string' }, before: { type: 'string' }, order: { type: 'string' },
       method: { type: 'string' }, status: { type: 'string' }, type: { type: 'string' }, search: { type: 'string' },
@@ -81,31 +84,7 @@ async function main() {
   if (values['with-capture'] && command !== 'agent') throw new Error('--with-capture 仅适用于 agent');
   if (values['metadata-only'] && command !== 'capture-start') throw new Error('--metadata-only 仅适用于 capture-start');
   const port = values.port ?? process.env.PORT ?? '3131';
-  if (!/^\d+$/.test(port) || Number(port) < 1 || Number(port) > 65535) {
-    throw new Error('端口必须是 1 至 65535 的整数');
-  }
-  const base = `http://127.0.0.1:${port}`;
-  async function request(route, method = 'GET', body) {
-    let response;
-    try {
-      response = await fetch(base + route, {
-        method,
-        redirect: 'error',
-        headers: body ? { 'Content-Type': 'application/json' } : undefined,
-        body: body ? JSON.stringify(body) : undefined,
-      });
-    } catch (err) {
-      throw new Error(`访问 ${base} 失败，请确认管理端已启动且端口正确（${err.cause?.code || err.message}）`);
-    }
-    const data = await response.json().catch(() => null);
-    const success = route === '/api/v1/user/list' ? data?.code === 0 : data?.ok === true;
-    if (!response.ok || !success) {
-      const error = new Error(data?.error || data?.message || data?.msg || `管理端响应异常（HTTP ${response.status}）`);
-      if (!response.ok) error.httpStatus = response.status;
-      throw error;
-    }
-    return data;
-  }
+  const request = managerRequest(port);
   if (Object.hasOwn(cookieCommands, command)) {
     const result = await cookieCommand(command, id, values, request);
     if (typeof result?.__raw === 'string') {

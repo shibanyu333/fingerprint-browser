@@ -12,6 +12,8 @@ import { fileURLToPath } from 'node:url';
 import { setTimeout as delay } from 'node:timers/promises';
 import { filterRequests, buildHar } from '../server/capture.js';
 import { buildFingerprint, applyIpLocale } from '../server/fingerprint.js';
+import { Client } from '@modelcontextprotocol/sdk/client/index.js';
+import { StdioClientTransport } from '@modelcontextprotocol/sdk/client/stdio.js';
 
 const project = fileURLToPath(new URL('../', import.meta.url));
 const run = promisify(execFile);
@@ -85,6 +87,22 @@ test('built-in capture records requests and bodies for agents through CLI/API an
 }, async (t) => {
   const root = await mkdtemp(path.join(os.tmpdir(), 'fpb-capture-test-'));
   const fixture = http.createServer((req, res) => {
+    if (req.url === '/mcp') {
+      res.setHeader('Content-Type', 'text/html; charset=utf-8');
+      res.end(`<title>Agent MCP</title><main>
+        <input id="query" aria-label="Query"><button id="save">Save changes</button><output id="result"></output>
+        <a href="/mcp" id="link" target="_blank">View report</a></main>
+        <script>
+          let moves = 0;
+          const button = document.querySelector('#save');
+          button.onpointermove = () => moves++;
+          button.onclick = () => {
+            document.querySelector('#result').textContent = moves + ' moves ' + document.querySelector('#query').value;
+            fetch('/api/data?x=1', { method: 'POST', body: 'fixture-private-body' });
+          };
+        </script>`);
+      return;
+    }
     if (req.url.startsWith('/api/data')) {
       let body = '';
       req.on('data', (chunk) => { body += chunk; });
@@ -262,4 +280,93 @@ test('built-in capture records requests and bodies for agents through CLI/API an
   await cli('capture-stop', profile.id, '--capture', light.capture.id);
   const summary = await cli('capture-har', profile.id, '--capture', light.capture.id);
   assert.doesNotMatch(JSON.stringify(summary), /omit-me|hello|X-Fixture|x=1|echoed/i);
+
+  const client = new Client({ name: 'fingerprint-test', version: '1' });
+  await client.connect(new StdioClientTransport({
+    command: process.execPath, args: [path.join(root, 'bin/mcp.js')],
+    cwd: root, env: { ...process.env, FPB_PORT: String(port) }, stderr: 'pipe',
+  }));
+  try {
+    const call = async (name, args = {}, error = false) => {
+      const response = await client.callTool({
+        name: 'fp_' + name, arguments: { profileId: profile.id, ...args },
+      });
+      assert.equal(!!response.isError, error, response.content[0].text);
+      return JSON.parse(response.content[0].text);
+    };
+    const tools = await client.listTools();
+    assert.ok(tools.tools.some(tool => tool.name === 'fp_capture_list'));
+    const fullRecord = await call('capture_get', { captureId: firstCaptureId, requestId: waited.request.id });
+    assert.doesNotMatch(JSON.stringify(fullRecord), /echoed|X-Fixture|x=1|postData|responseBody/i);
+    const otherCapture = await cli('agent', profile.id, '--with-capture');
+    const reusedCapture = await call('agent', { withCapture: true });
+    assert.equal(reusedCapture.capture.owned, false);
+    await call('capture_stop', { captureId: otherCapture.capture.id }, true);
+    await cli('capture-stop', profile.id, '--capture', otherCapture.capture.id);
+
+    const { capture } = await call('agent', { withCapture: true });
+    assert.equal(capture.owned, true);
+    assert.equal(capture.metadataOnly, true);
+    const { captureId } = capture;
+    const first = await call('tab_open', { url: fixtureUrl + 'mcp', snapshot: { selector: 'main', match: 'SAVE' } });
+    assert.equal(first.snapshot.visibility, 'hidden');
+    assert.equal(first.snapshot.elements.length, 1);
+    const tabId = first.tabId;
+    const selector = first.snapshot.elements[0].selector;
+    await call('tab_fill', { tabId, selector: '#query', text: 'applied' });
+    const hover = await call('tab_hover', { tabId, selector, motion: 'smooth' });
+    assert.ok(hover.moves > 1);
+    const click = await call('tab_click', { tabId, selector, motion: 'smooth', snapshot: { selector: '#result' },
+      waitForRequest: { captureId, method: 'POST', url: '/api/data', timeout: 6 },
+    });
+    assert.equal(click.network.status, 200);
+    assert.equal(click.network.tabId, tabId);
+    assert.equal(click.network.url, fixtureUrl + 'api/data');
+    assert.equal(click.snapshot.text, (click.moves + hover.moves) + ' moves applied');
+    const mixed = await call('read_tabs', { reads: [
+      { tabId, match: 'View report' }, { tabId: 'missing' },
+    ] });
+    assert.equal(mixed.failed, 1);
+    assert.equal(mixed.results[0].elements.length, 1);
+    const child = await call('tab_click', { tabId, selector: '#link', snapshot: true });
+    assert.equal(child.snapshot.tabId, child.openedTabId);
+    assert.equal(child.snapshot.visibility, 'hidden');
+    const both = await call('read_tabs', { reads: [{ tabId }, { tabId: child.openedTabId }] });
+    assert.equal(both.succeeded, 2);
+    const batch = await call('batch', { tabId, steps: [
+      { action: 'fill', selector: '#query', text: 'batch-value' },
+      { action: 'read', selector: 'main', match: 'Save' },
+    ] });
+    assert.equal(batch.completed, 2);
+    assert.equal(batch.result.elements.length, 1);
+    const partial = await call('batch', { tabId, steps: [
+      { action: 'read', selector: 'main' },
+      { action: 'click', selector: '#missing' },
+      { action: 'click', selector: '#save' },
+    ] }, true);
+    assert.equal(partial.completed, 1);
+    assert.equal(partial.failedStep, 2);
+    const multi = await cli('tab-read-many', profile.id, '--tab', [tabId, child.openedTabId].join(','), '--match', 'Save');
+    assert.equal(multi.succeeded, 2);
+    const matches = await call('capture_list', { captureId, tabId, method: 'POST', status: '2xx', after: click.after });
+    assert.equal(matches.requests.length, 1);
+    const network = await call('capture_wait', { captureId, tabId, method: 'POST', after: click.after, timeout: 2 });
+    assert.equal(network.requestId, click.network.requestId);
+    assert.equal((await call('capture_status', { captureId })).active, true);
+    assert.equal((await call('capture_stop', { captureId })).active, false);
+    const saved = await call('capture_get', { captureId, requestId: network.requestId });
+    assert.equal(saved.status, 200);
+    const file = await call('capture_har', { captureId });
+    assert.ok(file.entries > 0);
+    assert.doesNotMatch(await readFile(file.path, 'utf8'), /fixture-private-body|X-Fixture|x=1|echoed/);
+    await call('tab_close', { tabId: opened.tabId }, true);
+    await call('tab_close', { tabId: child.openedTabId });
+    await call('tab_close', { tabId });
+    const remaining = (await call('tabs')).tabs.map(t => t.tabId);
+    assert.ok(remaining.includes(opened.tabId));
+    assert.ok(!remaining.includes(tabId) && !remaining.includes(child.openedTabId));
+    console.log('PASS: MCP background tabs, motion, immediate POST, filters, capture ownership and lightweight HAR');
+  } finally {
+    await client.close();
+  }
 });
